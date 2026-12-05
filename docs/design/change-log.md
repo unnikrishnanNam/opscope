@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-05):** in progress: C1 (the store) done; C2 (diffs, actors and tags) next.
+**Status (2026-12-05):** in progress: C2 (diffs, actors and tags) done; C3 (the ledger) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -457,15 +457,15 @@ Goal: a tested store in `/data`, with nothing writing to it yet.
 Goal: given an old and a new object, Opscope can say what changed, who changed it and what kind of
 change it was. Pure functions, nothing wired yet.
 
-- [ ] Normalization: the noise rules per kind as a table
-- [ ] The diff, with merge keys for containers, env, ports, volumes, mounts and tolerations, and a
+- [x] Normalization: the noise rules per kind as a table
+- [x] The diff, with merge keys for containers, env, ports, volumes, mounts and tolerations, and a
       one-line summary for the common changes
-- [ ] Actors from `managedFields` with the manager table; sources from Helm, Argo CD and Flux
+- [x] Actors from `managedFields` with the manager table; sources from Helm, Argo CD and Flux
       metadata
-- [ ] Risk tags from field paths
-- [ ] The transform keeps per-key ConfigMap hashes and, with the Secret role, keyed Secret hashes;
-      the HMAC key is made once in `/data`
-- [ ] Tests on recorded objects: `kubectl edit`, `kubectl apply`, `kubectl set image`,
+- [~] Risk tags from field paths, with four tags more than planned (see notes)
+- [~] The transform keeps per-key ~~ConfigMap hashes~~ keyed ConfigMap hashes and, with the Secret
+      role, keyed Secret hashes; the HMAC key is made once in `/data` (see notes)
+- [x] Tests on recorded objects: `kubectl edit`, `kubectl apply`, `kubectl set image`,
       `kubectl scale`, `kubectl rollout restart`, Helm upgrade, Argo CD sync, HPA scaling, a
       reordered env list (no change), status-only updates (no change)
 
@@ -669,3 +669,77 @@ Goal: v1.7.0 is ready to tag.
   multipass with the store in a scratch folder, and `/api/health` reported it. In the image: with a
   named volume (`volume`), without `-v` (`volume`, anonymous), and with the volume mounted read-only
   (`unavailable`, with the reason, and Opscope still serving).
+
+### C2: Diffs, actors and tags (2026-12-05)
+
+- **What was built.** `internal/changes`, pure functions with nothing wired to the bus yet:
+  `Normalize` (the noise rules as a table), the diff, and `Describe`, which turns an object before
+  and after a change into the op, the actor, the risk tags, a one-line summary, the field diff and
+  the normalized object the ledger stores as the version. The collector's transform keeps a keyed
+  hash of each ConfigMap and Secret value in an `opscope/key-hashes` annotation on the cached copy,
+  and `Normalize` puts each hash where its value was. The key is `/data/hash.key`: 32 random bytes,
+  made on the first start with the store, readable only by Opscope's user. With the store off or
+  unavailable, the key is new each run.
+- **Recorded, not made up.** `internal/changes/testdata/record.sh` makes each change on a kind
+  cluster (Kubernetes v1.35.0) the way people and tools make it, and saves the object before and
+  after, managedFields included. The tests run the objects through the collector's own transform
+  (`collector.Trim`, exported for this), then `Describe`:
+
+  | Change                       | Actor                                     | Tags             | Summary                                                    |
+  | ---------------------------- | ----------------------------------------- | ---------------- | ---------------------------------------------------------- |
+  | `kubectl edit`               | person · kubectl-edit                     | resources        | memory limit 256Mi → 128Mi                                 |
+  | `kubectl apply`              | person · kubectl-client-side-apply        | resources, env   | env LOG_LEVEL changed, memory limit 128Mi → 256Mi          |
+  | `kubectl set image`          | person · kubectl-set                      | image            | image nginx:1.27.0 → nginx:1.27.1                          |
+  | `kubectl scale`              | person · kubectl                          | replicas         | replicas 2 → 3                                             |
+  | `kubectl rollout restart`    | person · kubectl-rollout                  | restart          | restarted                                                  |
+  | HPA scaling                  | controller · kube-controller-manager      | replicas         | replicas 3 → 4                                             |
+  | Helm upgrade                 | automation · helm · release cart          | image, resources | image nginx:1.27.0 → nginx:1.27.1, cpu limit 200m → 500m   |
+  | Argo CD sync                 | automation · argocd-controller · app shop | image            | image nginx:1.27.0 → nginx:1.27.1                          |
+  | ConfigMap keys               | person · kubectl-patch                    | config           | key LOG_FORMAT changed, FEATURE_Y added, FEATURE_X removed |
+  | Secret key added             | person · kubectl-patch                    | config           | key api-token added                                        |
+  | `kubectl cordon`             | person · kubectl, kube-controller-manager | scheduling       | taints added, cordoned                                     |
+  | A pod made by its ReplicaSet | controller · kube-controller-manager      | lifecycle        | created                                                    |
+  | env reordered, status only   | not recorded                              |                  |                                                            |
+
+  The `kubectl apply` case also undid the edit before it: the manifest still said 256Mi. Argo CD
+  and the HPA were played by their field managers (`--field-manager=argocd-controller` with
+  server-side apply and the tracking annotation; a patch of the scale subresource as
+  `kube-controller-manager`); Helm is a real `helm upgrade` (v4.1.4).
+- **Changed from the plan:**
+  - ConfigMap values are hashed with the same key as Secrets, not with a plain hash: people put
+    secrets in ConfigMaps, and a plain hash of a short value could be guessed from a copy of the
+    database. Hashes are HMAC-SHA256 cut to 128 bits, enough to tell a changed value. A value with
+    no hash never stays in a normalized object: it becomes empty.
+  - Four more tags: `command` (command, args, working directory), `security` (security contexts,
+    service accounts, pull secrets, host namespaces), `schedule` (a CronJob's schedule, suspending
+    a CronJob or Job) and `other`, so a change to something no rule names (a Deployment's
+    strategy) still has a tag. `metadata` applies only when nothing else does, so a rollout
+    restart is `restart`, not also `metadata`.
+  - Merge keys aren't a list per field: the diff tries `name`, `mountPath`, `devicePath`, `uid`,
+    `containerPort`, `port`, `key` and `ip` in turn, and uses the first that every element of
+    both lists has, unique in each. Two mounts of one volume are matched by mount path; tolerations
+    without a key fall back to position. A list of plain values (args, finalizers) changes as a
+    whole, since order matters there.
+  - A map of plain values that appears or goes (labels, annotations, data) is listed key by key:
+    a rollout restart adds the template's first annotation, and reads as "restarted".
+  - Noise rules beyond the plan: Calico's pod annotations (`containerID`, `podIP`, `podIPs`, seen
+    on multipass), Multus's `network-status`, static pods' `config.seen`, the ReplicaSet's
+    `desired-replicas`, `max-replicas` and `revision-history`, and the DaemonSet's template
+    generation. `endpoints.kubernetes.io/last-change-trigger-time` isn't in the table: it is only
+    on Endpoints and EndpointSlices, which aren't recorded.
+  - A deletion's actor is `unknown`, with the evidence "a deletion isn't recorded in
+    managedFields"; its source still comes from the last version. When no managedFields entry
+    moved (two writes in one second), the newest entries stand in, and the evidence says so.
+    Several managers in one change are ranked person, automation, unknown, controller: a command
+    is why a controller wrote in the same second.
+  - The key's ID in the `meta` table waits for C3, where the ledger uses it to notice a lost key.
+- **For C6:** a diff of a ConfigMap or Secret has paths and no values. Versions hold the keyed
+  hashes in `data`, so the history endpoints must leave those out too.
+- **Found on the way:**
+  - Reordering env isn't a change to the Deployment, but Kubernetes still rolls the pods: the pod
+    template's hash changes. The new ReplicaSet and pods are recorded as theirs.
+  - `kubectl get -o json` leaves `managedFields` out unless `--show-managed-fields` is given; the
+    first recording had no managers.
+- **Checked:** `go test ./...`, `go vet` (also for Linux) and `gofmt` pass. Opscope ran against
+  multipass (read-only) and made `hash.key` with mode 0600; ConfigMap and Secret list and detail
+  answers don't carry Opscope's annotations.

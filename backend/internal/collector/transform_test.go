@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"maps"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +209,76 @@ func TestTrimKeepsACertificatesExpiry(t *testing.T) {
 		if _, ok := other.Annotations[CertNotAfterAnnotation]; ok {
 			t.Errorf("%s Secret got an expiry", other.Type)
 		}
+	}
+}
+
+func keyHashes(t *testing.T, annotations map[string]string) map[string]string {
+	t.Helper()
+	var m map[string]string
+	if err := json.Unmarshal([]byte(annotations[KeyHashesAnnotation]), &m); err != nil {
+		t.Fatalf("no key hashes: %v", annotations)
+	}
+	return m
+}
+
+func TestTrimKeepsAKeyedHashOfEachValue(t *testing.T) {
+	cm := func(level string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "app"},
+			Data:       map[string]string{"LOG_LEVEL": level, "DB_HOST": "db.internal"},
+			BinaryData: map[string][]byte{"cert": []byte("not-a-cert")}}
+	}
+	a, b := cm("info"), cm("debug")
+	trim(a)
+	trim(b)
+	ha, hb := keyHashes(t, a.Annotations), keyHashes(t, b.Annotations)
+	if len(ha) != 3 || ha["DB_HOST"] != hb["DB_HOST"] || ha["cert"] != hb["cert"] || ha["LOG_LEVEL"] == hb["LOG_LEVEL"] {
+		t.Errorf("same values hash the same, a changed one doesn't: %v %v", ha, hb)
+	}
+	for _, h := range ha {
+		if len(h) != 32 {
+			t.Errorf("want 128-bit hashes in hex: %q", h)
+		}
+	}
+	for _, v := range []string{"info", "db.internal", "not-a-cert"} {
+		if strings.Contains(a.Annotations[KeyHashesAnnotation], v) {
+			t.Errorf("%s is in the hashes", v)
+		}
+	}
+
+	// Trimming again keeps them: the values are gone by then.
+	before := a.Annotations[KeyHashesAnnotation]
+	trim(a)
+	if a.Annotations[KeyHashesAnnotation] != before {
+		t.Error("trimming twice changed the hashes")
+	}
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db"}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	trim(secret)
+	hs := keyHashes(t, secret.Annotations)
+	if hs["password"] == "" || secret.Data["password"] != nil {
+		t.Errorf("the Secret keeps a hash, not the value: %v %v", hs, secret.Data)
+	}
+	trim(secret)
+	if keyHashes(t, secret.Annotations)["password"] != hs["password"] {
+		t.Error("trimming a Secret twice changed its hash")
+	}
+}
+
+func TestHashesFollowTheKey(t *testing.T) {
+	old := hashKey
+	t.Cleanup(func() { hashKey = old })
+	hash := func() string {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "app"}, Data: map[string]string{"k": "v"}}
+		trim(cm)
+		return keyHashes(t, cm.Annotations)["k"]
+	}
+	SetHashKey([]byte("one key, kept in /data, 32 bytes"))
+	a := hash()
+	if hash() != a {
+		t.Error("the same key should give the same hash")
+	}
+	SetHashKey([]byte("another key, kept elsewhere ...."))
+	if hash() == a {
+		t.Error("a different key should give a different hash")
 	}
 }

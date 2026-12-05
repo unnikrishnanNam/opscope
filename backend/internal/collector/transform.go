@@ -1,9 +1,12 @@
 package collector
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"maps"
 	"slices"
@@ -22,11 +25,56 @@ import (
 // directly).
 const ContentHashAnnotation = "opscope/content-hash"
 
+// KeyHashesAnnotation holds a ConfigMap's or Secret's per-key hashes on the
+// cached copy, as a JSON object of key → hash, so the change log can say
+// which keys changed without keeping a value. Like ContentHashAnnotation,
+// it's Opscope's own.
+const KeyHashesAnnotation = "opscope/key-hashes"
+
+// hashKey keys the per-key hashes (HMAC-SHA256), so a hash of a weak value
+// can't be guessed offline from a copy of the cache or the database. It's
+// random for each run unless SetHashKey gives the one kept in /data.
+var hashKey = func() []byte {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return key
+}()
+
+// SetHashKey sets the key per-key hashes are made with: the one kept in the
+// data folder, so hashes stay comparable across restarts. Call it before
+// any collector starts.
+func SetHashKey(key []byte) {
+	hashKey = key
+}
+
+// keyHash is a value's keyed hash, shortened to 128 bits: enough to tell
+// whether a value changed, which is all it's for.
+func keyHash(value []byte) string {
+	mac := hmac.New(sha256.New, hashKey)
+	mac.Write(value)
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// setKeyHashes records hashes on obj's annotations.
+func setKeyHashes(annotations map[string]string, hashes map[string]string) map[string]string {
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	b, _ := json.Marshal(hashes)
+	annotations[KeyHashesAnnotation] = string(b)
+	return annotations
+}
+
 // lastAppliedAnnotation is where `kubectl apply` (and Argo CD, by default)
 // keeps a copy of the whole object as it was applied: for a Secret or a
 // ConfigMap, its values too. Nothing reads it from the cache, and on a
 // Deployment it can be a third of the object.
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+
+// Trim is the informer transform, for code outside the collector that needs
+// an object as the cache keeps it: the change log's tests, which run
+// recorded objects through it.
+func Trim(obj any) (any, error) { return trim(obj) }
 
 // trim is the informer transform: what the cache and the bus keep of each
 // object. It changes the freshly decoded object in place, which client-go
@@ -124,20 +172,49 @@ func CertNotAfter(s *corev1.Secret) (time.Time, bool) {
 	return cert.NotAfter, true
 }
 
+// dropSecretValues keeps a Secret's key names and a keyed hash of each
+// value, and nothing the values hold. A Secret already trimmed keeps the
+// hashes it has.
 func dropSecretValues(s *corev1.Secret) {
+	if s.Annotations[KeyHashesAnnotation] == "" || secretValuesLeft(s) {
+		hashes := make(map[string]string, len(s.Data))
+		for key, value := range s.Data {
+			hashes[key] = keyHash(value)
+		}
+		s.Annotations = setKeyHashes(s.Annotations, hashes)
+	}
 	for key := range s.Data {
 		s.Data[key] = nil
 	}
 	s.StringData = nil
 }
 
-// hashConfigMap replaces a ConfigMap's values with one hash of them all.
-// The list shows only key names, and later releases track a ConfigMap's
-// content by its hash.
+func secretValuesLeft(s *corev1.Secret) bool {
+	for _, v := range s.Data {
+		if len(v) > 0 {
+			return true
+		}
+	}
+	return len(s.StringData) > 0
+}
+
+// hashConfigMap replaces a ConfigMap's values with one hash of them all and
+// a keyed hash of each. The list shows only key names, later releases track
+// a ConfigMap's content by its hash, and the change log says which keys
+// changed by theirs.
 func hashConfigMap(cm *corev1.ConfigMap) {
-	if cm.Annotations[ContentHashAnnotation] != "" && valuesDropped(cm) {
+	if cm.Annotations[ContentHashAnnotation] != "" && cm.Annotations[KeyHashesAnnotation] != "" && valuesDropped(cm) {
 		return // trimmed already
 	}
+
+	hashes := make(map[string]string, len(cm.Data)+len(cm.BinaryData))
+	for key, value := range cm.Data {
+		hashes[key] = keyHash([]byte(value))
+	}
+	for key, value := range cm.BinaryData {
+		hashes[key] = keyHash(value)
+	}
+	cm.Annotations = setKeyHashes(cm.Annotations, hashes)
 
 	h := sha256.New()
 	// Each part is written with its length first, so no two different

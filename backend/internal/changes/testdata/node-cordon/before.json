@@ -1,0 +1,315 @@
+{
+    "apiVersion": "v1",
+    "kind": "Node",
+    "metadata": {
+        "annotations": {
+            "node.alpha.kubernetes.io/ttl": "0",
+            "volumes.kubernetes.io/controller-managed-attach-detach": "true"
+        },
+        "creationTimestamp": "2026-12-05T17:39:01Z",
+        "labels": {
+            "beta.kubernetes.io/arch": "arm64",
+            "beta.kubernetes.io/os": "linux",
+            "kubernetes.io/arch": "arm64",
+            "kubernetes.io/hostname": "opscope-changes-control-plane",
+            "kubernetes.io/os": "linux",
+            "node-role.kubernetes.io/control-plane": ""
+        },
+        "managedFields": [
+            {
+                "apiVersion": "v1",
+                "fieldsType": "FieldsV1",
+                "fieldsV1": {
+                    "f:metadata": {
+                        "f:annotations": {
+                            ".": {},
+                            "f:volumes.kubernetes.io/controller-managed-attach-detach": {}
+                        },
+                        "f:labels": {
+                            ".": {},
+                            "f:beta.kubernetes.io/arch": {},
+                            "f:beta.kubernetes.io/os": {},
+                            "f:kubernetes.io/arch": {},
+                            "f:kubernetes.io/hostname": {},
+                            "f:kubernetes.io/os": {}
+                        }
+                    },
+                    "f:spec": {
+                        "f:providerID": {}
+                    }
+                },
+                "manager": "kubelet",
+                "operation": "Update",
+                "time": "2026-12-05T17:39:01Z"
+            },
+            {
+                "apiVersion": "v1",
+                "fieldsType": "FieldsV1",
+                "fieldsV1": {
+                    "f:metadata": {
+                        "f:labels": {
+                            "f:node-role.kubernetes.io/control-plane": {}
+                        }
+                    }
+                },
+                "manager": "kubeadm",
+                "operation": "Update",
+                "time": "2026-12-05T17:39:02Z"
+            },
+            {
+                "apiVersion": "v1",
+                "fieldsType": "FieldsV1",
+                "fieldsV1": {
+                    "f:metadata": {
+                        "f:annotations": {
+                            "f:node.alpha.kubernetes.io/ttl": {}
+                        }
+                    },
+                    "f:spec": {
+                        "f:podCIDR": {},
+                        "f:podCIDRs": {
+                            ".": {},
+                            "v:\"10.244.0.0/24\"": {}
+                        }
+                    }
+                },
+                "manager": "kube-controller-manager",
+                "operation": "Update",
+                "time": "2026-12-05T17:42:06Z"
+            },
+            {
+                "apiVersion": "v1",
+                "fieldsType": "FieldsV1",
+                "fieldsV1": {
+                    "f:status": {
+                        "f:conditions": {
+                            "k:{\"type\":\"DiskPressure\"}": {
+                                "f:lastHeartbeatTime": {}
+                            },
+                            "k:{\"type\":\"MemoryPressure\"}": {
+                                "f:lastHeartbeatTime": {}
+                            },
+                            "k:{\"type\":\"PIDPressure\"}": {
+                                "f:lastHeartbeatTime": {}
+                            },
+                            "k:{\"type\":\"Ready\"}": {
+                                "f:lastHeartbeatTime": {},
+                                "f:lastTransitionTime": {},
+                                "f:message": {},
+                                "f:reason": {},
+                                "f:status": {}
+                            }
+                        },
+                        "f:images": {}
+                    }
+                },
+                "manager": "kubelet",
+                "operation": "Update",
+                "subresource": "status",
+                "time": "2026-12-05T17:43:19Z"
+            }
+        ],
+        "name": "opscope-changes-control-plane",
+        "resourceVersion": "2759",
+        "uid": "d6c8d99f-be92-4b03-9f92-35b62aa3e400"
+    },
+    "spec": {
+        "podCIDR": "10.244.0.0/24",
+        "podCIDRs": [
+            "10.244.0.0/24"
+        ],
+        "providerID": "kind://docker/opscope-changes/opscope-changes-control-plane"
+    },
+    "status": {
+        "addresses": [
+            {
+                "address": "172.18.0.5",
+                "type": "InternalIP"
+            },
+            {
+                "address": "opscope-changes-control-plane",
+                "type": "Hostname"
+            }
+        ],
+        "allocatable": {
+            "cpu": "14",
+            "ephemeral-storage": "954976684Ki",
+            "hugepages-1Gi": "0",
+            "hugepages-2Mi": "0",
+            "hugepages-32Mi": "0",
+            "hugepages-64Ki": "0",
+            "memory": "8123936Ki",
+            "pods": "110"
+        },
+        "capacity": {
+            "cpu": "14",
+            "ephemeral-storage": "954976684Ki",
+            "hugepages-1Gi": "0",
+            "hugepages-2Mi": "0",
+            "hugepages-32Mi": "0",
+            "hugepages-64Ki": "0",
+            "memory": "8123936Ki",
+            "pods": "110"
+        },
+        "conditions": [
+            {
+                "lastHeartbeatTime": "2026-12-05T17:43:19Z",
+                "lastTransitionTime": "2026-12-05T17:39:00Z",
+                "message": "kubelet has sufficient memory available",
+                "reason": "KubeletHasSufficientMemory",
+                "status": "False",
+                "type": "MemoryPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-05T17:43:19Z",
+                "lastTransitionTime": "2026-12-05T17:39:00Z",
+                "message": "kubelet has no disk pressure",
+                "reason": "KubeletHasNoDiskPressure",
+                "status": "False",
+                "type": "DiskPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-05T17:43:19Z",
+                "lastTransitionTime": "2026-12-05T17:39:00Z",
+                "message": "kubelet has sufficient PID available",
+                "reason": "KubeletHasSufficientPID",
+                "status": "False",
+                "type": "PIDPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-05T17:43:19Z",
+                "lastTransitionTime": "2026-12-05T17:39:22Z",
+                "message": "kubelet is posting ready status",
+                "reason": "KubeletReady",
+                "status": "True",
+                "type": "Ready"
+            }
+        ],
+        "daemonEndpoints": {
+            "kubeletEndpoint": {
+                "Port": 10250
+            }
+        },
+        "features": {
+            "supplementalGroupsPolicy": true
+        },
+        "images": [
+            {
+                "names": [
+                    "registry.k8s.io/kube-apiserver-arm64:v1.35.0",
+                    "registry.k8s.io/kube-apiserver:v1.35.0"
+                ],
+                "sizeBytes": 85010172
+            },
+            {
+                "names": [
+                    "registry.k8s.io/kube-proxy-arm64:v1.35.0",
+                    "registry.k8s.io/kube-proxy:v1.35.0"
+                ],
+                "sizeBytes": 74104521
+            },
+            {
+                "names": [
+                    "registry.k8s.io/kube-controller-manager-arm64:v1.35.0",
+                    "registry.k8s.io/kube-controller-manager:v1.35.0"
+                ],
+                "sizeBytes": 72164958
+            },
+            {
+                "names": [
+                    "docker.io/library/nginx@sha256:287ff321f9e3cde74b600cc26197424404157a72043226cbbf07ee8304a2c720",
+                    "docker.io/library/nginx:1.27.1"
+                ],
+                "sizeBytes": 67692435
+            },
+            {
+                "names": [
+                    "docker.io/library/nginx@sha256:98f8ec75657d21b924fe4f69b6b9bff2f6550ea48838af479d8894a852000e40",
+                    "docker.io/library/nginx:1.27.0"
+                ],
+                "sizeBytes": 67647657
+            },
+            {
+                "names": [
+                    "registry.k8s.io/kube-scheduler-arm64:v1.35.0",
+                    "registry.k8s.io/kube-scheduler:v1.35.0"
+                ],
+                "sizeBytes": 49817186
+            },
+            {
+                "names": [
+                    "docker.io/kindest/kindnetd:v20251212-v0.29.0-alpha-105-g20ccfc88"
+                ],
+                "sizeBytes": 38502448
+            },
+            {
+                "names": [
+                    "docker.io/kindest/local-path-provisioner:v20251212-v0.29.0-alpha-105-g20ccfc88"
+                ],
+                "sizeBytes": 22025314
+            },
+            {
+                "names": [
+                    "registry.k8s.io/etcd:3.6.6-0"
+                ],
+                "sizeBytes": 21749640
+            },
+            {
+                "names": [
+                    "registry.k8s.io/coredns/coredns:v1.13.1"
+                ],
+                "sizeBytes": 21168808
+            },
+            {
+                "names": [
+                    "docker.io/kindest/local-path-helper:v20251211-v0.29.0-alpha-100-g82a92c5d"
+                ],
+                "sizeBytes": 2954518
+            },
+            {
+                "names": [
+                    "registry.k8s.io/pause:3.10"
+                ],
+                "sizeBytes": 267933
+            }
+        ],
+        "nodeInfo": {
+            "architecture": "arm64",
+            "bootID": "ec9a1c0c-68e4-49f1-8881-e65cb709acfb",
+            "containerRuntimeVersion": "containerd://2.2.0",
+            "kernelVersion": "7.0.14-linuxkit",
+            "kubeProxyVersion": "",
+            "kubeletVersion": "v1.35.0",
+            "machineID": "b205b4a5efba49c6b9d9717725893f91",
+            "operatingSystem": "linux",
+            "osImage": "Debian GNU/Linux 12 (bookworm)",
+            "swap": {
+                "capacity": 1073737728
+            },
+            "systemUUID": "b205b4a5efba49c6b9d9717725893f91"
+        },
+        "runtimeHandlers": [
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": true,
+                    "userNamespaces": true
+                },
+                "name": ""
+            },
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": true,
+                    "userNamespaces": true
+                },
+                "name": "runc"
+            },
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": true,
+                    "userNamespaces": true
+                },
+                "name": "test-handler"
+            }
+        ]
+    }
+}

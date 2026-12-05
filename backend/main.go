@@ -99,6 +99,15 @@ func main() {
 			logger.Warn("history is lost when the pod or container is replaced; mount a volume at the data folder to keep it",
 				"data_dir", dataDir, "persistence", storeStatus.Persistence)
 		}
+		// ConfigMap and Secret values are hashed with a key kept next to
+		// the history, so hashes from before a restart compare with new
+		// ones. Without it, the key is new each run.
+		if key, err := store.HashKey(dataDir); err != nil {
+			logger.Warn("couldn't read or make the hash key; ConfigMap and Secret keys will all look changed after a restart",
+				"error", err)
+		} else {
+			collector.SetHashKey(key)
+		}
 	} else if storeStatus.State == store.StateUnavailable {
 		logger.Warn("starting without history", "reason", storeStatus.Reason)
 	} else {
