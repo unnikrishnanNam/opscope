@@ -105,3 +105,15 @@ func TestValuesWithoutHashesAreDropped(t *testing.T) {
 		t.Errorf("a value with no hash shouldn't stay: %s", b)
 	}
 }
+
+func TestADeletionTimeMovingIsntAChange(t *testing.T) {
+	a, _ := NormalizeJSON("pods", []byte(`{"metadata":{"deletionTimestamp":"2026-12-05T18:04:06Z","deletionGracePeriodSeconds":30}}`))
+	b, _ := NormalizeJSON("pods", []byte(`{"metadata":{"deletionTimestamp":"2026-12-05T18:03:37Z","deletionGracePeriodSeconds":0}}`))
+	if f := dropDeletionMoves(diffTrees(a, b)); len(f) != 0 {
+		t.Errorf("got %v", paths(f))
+	}
+	c, _ := NormalizeJSON("pods", []byte(`{"metadata":{}}`))
+	if f := dropDeletionMoves(diffTrees(c, a)); len(f) != 2 {
+		t.Errorf("deletion starting is a change: %v", paths(f))
+	}
+}

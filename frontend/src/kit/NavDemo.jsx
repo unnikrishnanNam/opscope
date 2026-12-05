@@ -265,7 +265,8 @@ function Overlays() {
         title="Remove staging?"
         confirmLabel="Remove cluster"
       >
-        Opscope will delete its saved kubeconfig. The cluster itself isn't touched, and you can add it again later.
+        Opscope will delete its saved kubeconfig for this cluster and the history of changes it kept. The cluster itself
+        isn't touched, and you can add it again later; its history then starts afresh.
       </ConfirmDialog>
     </div>
   );

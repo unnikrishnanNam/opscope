@@ -1,0 +1,80 @@
+# What changes.sh changes, for the Change log (v1.7): a Deployment that
+# reads a ConfigMap and a Secret, a Service in front of it, and a second
+# Deployment to delete and make again. The values are made up.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: changes-test
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+  namespace: changes-test
+data:
+  LOG_LEVEL: info
+  FEATURE_CART: "off"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shop-db
+  namespace: changes-test
+stringData:
+  password: not-a-real-password
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  namespace: changes-test
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: shop }
+  template:
+    metadata:
+      labels: { app: shop }
+    spec:
+      containers:
+        - name: shop
+          image: nginx:1.27.0
+          envFrom:
+            - configMapRef: { name: shop-config }
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: shop-db, key: password } }
+          ports:
+            - { name: http, containerPort: 80 }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  namespace: changes-test
+spec:
+  selector: { app: shop }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: changes-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: worker }
+  template:
+    metadata:
+      labels: { app: worker }
+    spec:
+      containers:
+        - name: worker
+          image: nginx:1.27.0
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }

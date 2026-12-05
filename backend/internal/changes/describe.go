@@ -1,6 +1,8 @@
 package changes
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"opscope/internal/store"
@@ -41,15 +43,27 @@ func Describe(resource string, old, new runtime.Object) (d Description, ok bool,
 	case new == nil:
 		d.Op, d.Object = store.OpDeleted, a
 	default:
-		fields = diffTrees(a, b)
+		fields = dropDeletionMoves(diffTrees(a, b))
 		if len(fields) == 0 {
 			return d, false, nil
 		}
 		d.Op, d.Object = store.OpUpdated, b
 		d.Diff = storeFields(resource, fields)
 	}
-	d.Actor = actorOf(old, new)
+	d.Actor = actorOf(old, new, replicasOnly(fields))
 	d.Risk = tagsOf(resource, d.Op, fields)
 	d.Summary = summarize(resource, d.Op, fields)
 	return d, true, nil
+}
+
+// dropDeletionMoves leaves out a deletion time or grace period that moves
+// once deletion has started: the kubelet shortens it when the pod's
+// containers have stopped, which says nothing new. Deletion starting (the
+// fields appearing) stays.
+func dropDeletionMoves(fields []field) []field {
+	return slices.DeleteFunc(fields, func(f field) bool {
+		g := generic(f.path)
+		return f.op == OpChange && len(g) == 2 && g[0] == "metadata" &&
+			(g[1] == "deletionTimestamp" || g[1] == "deletionGracePeriodSeconds")
+	})
 }

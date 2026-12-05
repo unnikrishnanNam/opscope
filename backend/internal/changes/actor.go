@@ -105,7 +105,7 @@ func entryTime(e metav1.ManagedFieldsEntry) time.Time {
 // actor is unknown. When nothing moved (two writes in the same second,
 // which is managedFields' resolution), the newest entries stand in, and the
 // evidence says so.
-func actorOf(oldObj, newObj runtime.Object) store.Actor {
+func actorOf(oldObj, newObj runtime.Object, replicasOnly bool) store.Actor {
 	src := oldObj
 	if newObj != nil {
 		src = newObj
@@ -132,6 +132,11 @@ func actorOf(oldObj, newObj runtime.Object) store.Actor {
 		}
 	}
 	fallback := false
+	scaled := false
+	if len(moved) == 0 && replicasOnly {
+		moved = scaleEntries(now)
+		scaled = len(moved) > 0
+	}
 	if len(moved) == 0 && len(now) > 0 {
 		fallback = true
 		var newest time.Time
@@ -166,6 +171,9 @@ func actorOf(oldObj, newObj runtime.Object) store.Actor {
 	if fallback {
 		actor.Evidence = append(actor.Evidence, "no managedFields entry moved; the newest stands in")
 	}
+	if scaled {
+		actor.Evidence = append(actor.Evidence, scaleEvidence)
+	}
 	if sourceEvidence != "" {
 		actor.Evidence = append(actor.Evidence, sourceEvidence)
 	}
@@ -181,4 +189,88 @@ func entryEvidence(e metav1.ManagedFieldsEntry) string {
 		s += " at " + t.UTC().Format(time.RFC3339)
 	}
 	return s
+}
+
+// actorSince works out who changed an object while Opscope wasn't
+// watching, from the object as it is now: the managers that wrote since
+// the gap began (managedFields times are to the second). With none, the
+// newest stand in, as in actorOf.
+func actorSince(obj runtime.Object, from time.Time, replicasOnly bool) store.Actor {
+	source, sourceEvidence := sourceOf(obj)
+	actor := store.Actor{Class: ClassUnknown, Source: source}
+	from = from.Truncate(time.Second)
+	var moved, all []metav1.ManagedFieldsEntry
+	var newest time.Time
+	for _, e := range entries(obj) {
+		all = append(all, e)
+		if t := entryTime(e); !t.Before(from) {
+			moved = append(moved, e)
+		}
+		if t := entryTime(e); t.After(newest) {
+			newest = t
+		}
+	}
+	scaled := false
+	if len(moved) == 0 && replicasOnly {
+		moved = scaleEntries(entries(obj))
+		scaled = len(moved) > 0
+	}
+	if len(moved) == 0 {
+		for _, e := range all {
+			if entryTime(e).Equal(newest) {
+				moved = append(moved, e)
+			}
+		}
+		if len(moved) > 0 {
+			actor.Evidence = append(actor.Evidence, "no managedFields entry is newer than the gap; the newest stands in")
+		}
+	}
+	slices.SortFunc(moved, func(a, b metav1.ManagedFieldsEntry) int {
+		return strings.Compare(a.Manager+a.Subresource+string(a.Operation), b.Manager+b.Subresource+string(b.Operation))
+	})
+	best := ""
+	for _, e := range moved {
+		if !slices.Contains(actor.Managers, e.Manager) {
+			actor.Managers = append(actor.Managers, e.Manager)
+		}
+		if c := ManagerClass(e.Manager); best == "" || classRank[c] < classRank[best] {
+			best = c
+		}
+		actor.Evidence = append(actor.Evidence, entryEvidence(e))
+	}
+	if best != "" {
+		actor.Class = best
+	}
+	if scaled {
+		actor.Evidence = append(actor.Evidence, scaleEvidence)
+	}
+	if sourceEvidence != "" {
+		actor.Evidence = append(actor.Evidence, sourceEvidence)
+	}
+	return actor
+}
+
+const scaleEvidence = "only replicas changed: whoever wrote through the scale subresource, whose managedFields entries carry no time"
+
+// scaleEntries are the entries written through the scale subresource
+// (kubectl scale, the HPA). Their time is never set, so when only replicas
+// changed and no other entry moved, they're who did it.
+func scaleEntries(all map[managedKey]metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry {
+	var out []metav1.ManagedFieldsEntry
+	for k, e := range all {
+		if k.subresource == "scale" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// replicasOnly reports whether a change touched nothing but spec.replicas.
+func replicasOnly(fields []field) bool {
+	for _, f := range fields {
+		if g := generic(f.path); len(g) != 2 || g[0] != "spec" || g[1] != "replicas" {
+			return false
+		}
+	}
+	return len(fields) > 0
 }

@@ -40,7 +40,7 @@ func deployment(entries ...metav1.ManagedFieldsEntry) *appsv1.Deployment {
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", ManagedFields: entries}}
 }
 
-func entry(manager, subresource string, at time.Time) metav1.ManagedFieldsEntry {
+func managed(manager, subresource string, at time.Time) metav1.ManagedFieldsEntry {
 	t := metav1.NewTime(at)
 	return metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Subresource: subresource, Time: &t}
 }
@@ -48,18 +48,18 @@ func entry(manager, subresource string, at time.Time) metav1.ManagedFieldsEntry 
 func TestActorFromMovedEntries(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Minute)
-	old := deployment(entry("helm", "", t0), entry("kube-controller-manager", "status", t0))
+	old := deployment(managed("helm", "", t0), managed("kube-controller-manager", "status", t0))
 	// The controller's status write moved too; status isn't recorded, so
 	// neither is its writer.
-	new := deployment(entry("helm", "", t0), entry("kubectl-edit", "", t1), entry("kube-controller-manager", "status", t1))
-	a := actorOf(old, new)
+	new := deployment(managed("helm", "", t0), managed("kubectl-edit", "", t1), managed("kube-controller-manager", "status", t1))
+	a := actorOf(old, new, false)
 	if a.Class != ClassPerson || !slices.Equal(a.Managers, []string{"kubectl-edit"}) {
 		t.Errorf("got %+v", a)
 	}
 
 	// A person and a controller in the same change: the person is why.
-	new = deployment(entry("helm", "", t0), entry("kubectl", "", t1), entry("kube-controller-manager", "", t1))
-	if a := actorOf(old, new); a.Class != ClassPerson || len(a.Managers) != 2 {
+	new = deployment(managed("helm", "", t0), managed("kubectl", "", t1), managed("kube-controller-manager", "", t1))
+	if a := actorOf(old, new, false); a.Class != ClassPerson || len(a.Managers) != 2 {
 		t.Errorf("got %+v", a)
 	}
 }
@@ -68,8 +68,8 @@ func TestActorWhenNothingMoved(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	// Two writes in one second: the time doesn't move. The newest entry
 	// stands in, and the evidence says so.
-	old := deployment(entry("helm", "", t0), entry("kubectl-set", "", t0.Add(time.Second)))
-	a := actorOf(old, old.DeepCopy())
+	old := deployment(managed("helm", "", t0), managed("kubectl-set", "", t0.Add(time.Second)))
+	a := actorOf(old, old.DeepCopy(), false)
 	if a.Class != ClassPerson || !slices.Equal(a.Managers, []string{"kubectl-set"}) {
 		t.Errorf("got %+v", a)
 	}
@@ -104,5 +104,24 @@ func TestSource(t *testing.T) {
 		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
 			t.Errorf("%v %v %v: got %+v, want %+v", c.labels, c.annotations, c.managers, got, c.want)
 		}
+	}
+}
+
+func TestScaleThroughTheSubresource(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	// kubectl scale and the HPA write through the scale subresource, whose
+	// entries have no time: a second scale moves nothing.
+	scale := metav1.ManagedFieldsEntry{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate, Subresource: "scale"}
+	old := deployment(managed("kubectl-rollout", "", t0), scale)
+	new := old.DeepCopy()
+	if a := actorOf(old, new, true); !slices.Equal(a.Managers, []string{"kubectl"}) || a.Class != ClassPerson {
+		t.Errorf("live: %+v", a)
+	}
+	if a := actorSince(new, t0.Add(time.Hour), true); !slices.Equal(a.Managers, []string{"kubectl"}) {
+		t.Errorf("after a gap: %+v", a)
+	}
+	// Anything else changed: the scale entry doesn't stand in.
+	if a := actorOf(old, new, false); !slices.Equal(a.Managers, []string{"kubectl-rollout"}) {
+		t.Errorf("not only replicas: %+v", a)
 	}
 }

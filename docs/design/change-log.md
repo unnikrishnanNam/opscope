@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-05):** in progress: C2 (diffs, actors and tags) done; C3 (the ledger) next.
+**Status (2026-12-06):** in progress: C3 (the ledger) done; C4 (health history and last known good) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -473,20 +473,22 @@ change it was. Pure functions, nothing wired yet.
 
 Goal: every change is recorded, with gaps and reconciliation, and nothing records Secret values.
 
-- [ ] `changes.Ledger` per cluster, subscribed to the bus: changes, versions, deletions; gaps and
+- [x] `changes.Ledger` per cluster, subscribed to the bus: changes, versions, deletions; gaps and
       the heartbeat; reconciliation after a gap, a relist, a lag and a restart
-- [ ] Effective records for container starts; image digest changes on workloads
-- [ ] Cluster fingerprints; removing a cluster deletes its history
-- [ ] Retention by age and by size, hourly
-- [ ] `test/scenarios/changes.yaml` and a script that makes each change with the right field
+- [x] Effective records for container starts; image digest changes on workloads
+- [~] Cluster fingerprints; removing a cluster deletes its history; a rebuilt cluster's earlier
+      history is deleted, not kept apart (see notes)
+- [x] Retention by age and by size, hourly
+- [x] `test/scenarios/changes.yaml` and a script that makes each change with the right field
       manager (`kubectl --field-manager=helm`, …): a lowered memory limit, a bad image tag, a
       ConfigMap key edit followed by a restart, a broken selector, a scale-up, a Secret key added,
       a delete and recreate
-- [ ] On the scenario cluster: every scenario's change is recorded with the right actor and tags;
+- [x] On the scenario cluster: every scenario's change is recorded with the right actor and tags;
       noise under one irrelevant entry per real change; Opscope stopped for ten minutes while
       changes are made, and they show up "between" with a gap
-- [ ] The test that no Secret or ConfigMap value reaches the database, an answer or the log
-- [ ] Measured: rows and bytes per 1,000 pods per day; retention defaults and the PVC size follow
+- [~] The test that no Secret or ConfigMap value reaches the database, ~~an answer~~ or the log;
+      the answers that read history come in C5 and C6, and add to it
+- [x] Measured: rows and bytes per 1,000 pods per day; retention defaults and the PVC size follow
 
 ## Phase C4: Health history and last known good
 
@@ -743,3 +745,83 @@ Goal: v1.7.0 is ready to tag.
 - **Checked:** `go test ./...`, `go vet` (also for Linux) and `gofmt` pass. Opscope ran against
   multipass (read-only) and made `hash.key` with mode 0600; ConfigMap and Secret list and detail
   answers don't carry Opscope's annotations.
+
+### C3: The ledger (2026-12-06)
+
+- **What was built.** `changes.Ledger`, started in `main.go` when the store is open and live data
+  is on. One goroutine does everything, so its state needs no locks:
+  - It keeps a small index per cluster: each object's version number, a hash of its normalized
+    form, its resourceVersion and owner. That's about 320 bytes an object, 3 MiB for 10,000.
+  - An event becomes a change and a version through `Describe`. A change waits two seconds before
+    it goes to the writer, so a relist's gap, which the collector publishes once the relist is
+    over, can still mark the changes it brought as "between".
+  - **Reconciling** compares a kind's cache with the index, after a first list, a restart, a
+    relist, an unreachable cluster, the ledger falling behind, or a kind's mode changing.
+    Anything different changed "between" the gap's start and now; new objects were created then,
+    and objects gone were deleted then. Their actor comes from the managedFields entries newer
+    than the gap. The first list's own events are ignored: the cache already holds them.
+  - **A kind the history has no objects of** starts from its list without changes, as on a first
+    start: its objects were there before Opscope saw them.
+  - **Gaps:** relists, unreachable clusters, a lagging subscription, collectors stopping (written
+    with their end once the collector is back), `opscope_stopped` from the last heartbeat on
+    startup, and `store_behind` when the writer's queue is full and a batch is lost. Every one of
+    them is reconciled.
+  - **Effective records:** when a container starts, its image digest and a fingerprint of each
+    ConfigMap and Secret it reads (through env, envFrom or a mounted volume) are compared with the
+    last start of the same container in the same workload. A record is written only when one
+    differs, so a crash loop writes nothing. The diff names the ConfigMaps and Secrets that
+    changed, never their hashes. When a workload's pods report a new digest for the same image
+    reference, the workload gets an `image` change with actor `unknown`.
+  - **Clusters:** the fingerprint is the `kube-system` UID, read from the namespaces cache, so it
+    needs no permission beyond the list Opscope already has. A cluster removed in the UI has its
+    history deleted, a few seconds later, once what's waiting for the store is written. With live
+    data off, removing a cluster still deletes its earlier history. The confirmation dialog says
+    so.
+- **Changed from the plan:**
+  - A cluster ID that now points at a different cluster has its earlier history **deleted**, with
+    a `cluster_replaced` gap, rather than kept apart. Keeping it apart would need a second key
+    for the same ID, and no page could show it in this release.
+  - A deletion time that moves once deletion has started is no longer a change. The kubelet
+    shortens it when a pod's containers have stopped, which gave every pod a second "deletion
+    started" row on the scenario cluster.
+  - When only replicas changed, the managers that wrote through the scale subresource are the
+    actor. Their managedFields entries carry no time, so after the ten-minute stop `kubectl scale`
+    was first put down to the `kubectl-rollout` entry, the newest with a time.
+  - `kubectl rollout undo` writes as `kubectl`: a person, tagged `image` here.
+  - Image digest changes are covered by the ledger's tests, not the scenarios: moving a tag needs
+    a registry the cluster pulls from.
+- **On the scenario cluster** (kind, Kubernetes v1.35.0; `test/scenarios/README.md`, "Change
+  log"):
+  - **Live:** each scenario change was recorded once, with the actor and tags in the README's
+    table. That makes 10 rows that aren't pods and have no owner, for 10 real changes, and nothing
+    from `kube-system`. The rollouts' ReplicaSets and pods (39 rows) are under their Deployment.
+  - **Stopped:** Opscope was stopped for ten minutes while four changes were made. After the
+    restart there was an `opscope_stopped` gap from the last heartbeat to the restart, and the
+    four changes "between" its ends: `replicas 3 → 2`, `key FEATURE_CART changed`, `worker`
+    deleted (with its ReplicaSet and pod under it) and ConfigMap `extra` created.
+  - **Noise:** none at the top level, against a target of under one irrelevant entry per real
+    change.
+- **Measured: growth** (`changes.sh churn 15`: five Job pods a minute, and ten replicas restarted
+  every three minutes):
+
+  | In 15 minutes                       |                                                                                       |
+  | ----------------------------------- | ------------------------------------------------------------------------------------- |
+  | Pod lifecycles (created to deleted) | 135                                                                                   |
+  | Pod rows                            | 620: created, scheduled, deletion started, deleted, and a Job pod's finalizer removed |
+  | Other rows                          | 53: Jobs, ReplicaSets, and the 9 real changes                                         |
+  | Store growth                        | 1.45 MB, about 10.7 KB a pod lifecycle                                                |
+  | A pod's version, compressed         | about 860 bytes                                                                       |
+
+  So **1,000 pods replaced a day cost about 11 MB a day**, nearly all of it pods' rows, which are
+  kept 3 days: about 32 MB. Changes to workloads are small and kept 14 days. A cluster running
+  1,000 pods that each roll once a day settles around 35 MB. One with a CronJob that starts five
+  pods a minute (7,200 a day) settles around 230 MB. Multipass's 12 Job pods an hour come to
+  about 3 MB a day, as C1 estimated.
+- **So the defaults stay:** pods 3 days, changes 14 days, health 30 days. A 1 GiB claim holds
+  about 10,000 pod replacements a day at those ages, and the size cap (80% of the volume) deletes
+  the oldest rows before it fills. C7 uses 1 GiB for the manifest's claim and puts these numbers
+  in the deployment docs' Disk section.
+- **Checked:** `go test ./...` (the ledger's tests also with `-race`), `go vet` (also for Linux),
+  `gofmt`, and the frontend's tests. The no-values test runs Secrets and ConfigMaps with known
+  values through the collector's transform and the ledger, then searches the database file, its
+  WAL and the ledger's log for each value, plain and in base64.
