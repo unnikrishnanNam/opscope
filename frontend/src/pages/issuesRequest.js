@@ -1,7 +1,7 @@
 // What the Issues page shows, from its URL (see Issues.jsx):
 //
 //   ?ns=shop                       the namespace picker's namespace
-//   ?tab=resolved                  the last hour's resolved issues (open by default)
+//   ?tab=resolved                  resolved issues (open by default)
 //   ?severity=critical             one severity
 //   ?type=replicas_unavailable,rollout_stuck   one or more signal types
 //   ?kind=deployments              one kind of object

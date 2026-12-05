@@ -23,8 +23,12 @@ type Writer struct {
 	logger *slog.Logger
 	in     chan Batch
 	failed atomic.Int64 // batches that couldn't be written
-	done   chan struct{}
-	once   sync.Once
+	// OnWritten, when set before Run, is called with each batch once it's
+	// written: the ledger tells the pages then. It runs on the writer's
+	// goroutine, so it must be quick.
+	OnWritten func(Batch)
+	done      chan struct{}
+	once      sync.Once
 }
 
 // NewWriter returns a writer for s with room for queue batches.
@@ -69,6 +73,8 @@ func (w *Writer) Run(ctx context.Context) {
 		if err := w.store.Write(wctx, pending); err != nil {
 			w.failed.Add(1)
 			w.logger.Warn("couldn't write history", "rows", pending.Len(), "error", err)
+		} else if w.OnWritten != nil {
+			w.OnWritten(pending)
 		}
 		pending = Batch{}
 	}

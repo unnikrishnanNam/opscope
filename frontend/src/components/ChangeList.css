@@ -1,0 +1,296 @@
+.change-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.change {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.change-list > li:first-child {
+  border-top: 0;
+}
+
+/* Opened from a link (?change=): the one row the reader came for. */
+.change-highlighted {
+  box-shadow: inset 3px 0 0 var(--signal);
+}
+
+.change-mark {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+  color: var(--text-subtle);
+}
+
+.change-mark-deleted {
+  color: var(--bad-mark);
+}
+
+.change-mark-created {
+  color: var(--ok-mark);
+}
+
+.change-main {
+  min-width: 0;
+}
+
+.change-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+}
+
+.change-summary {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-title);
+  overflow-wrap: anywhere;
+}
+
+.change-ref {
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.change-ref a {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.change-ref a:hover {
+  text-decoration: underline;
+}
+
+.change-kind,
+.change-namespace {
+  color: var(--text-subtle);
+}
+
+.change-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin-top: 2px;
+  font-size: var(--text-xs);
+}
+
+.change-actor {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.change-tag {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.change-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.change-toggle:hover {
+  color: var(--text);
+}
+
+.change-panel {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.change-diff {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.change-field {
+  min-width: 0;
+}
+
+.change-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.change-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 2px 0 0;
+  font-size: var(--text-sm);
+}
+
+.change-value {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Never colour alone: the arrow and the screen-reader words say which is which. */
+.change-value-old {
+  background: var(--bad-soft);
+  color: var(--bad);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.change-value-new {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.change-arrow,
+.change-op,
+.change-diff-empty,
+.change-diff-error {
+  font-size: var(--text-xs);
+  color: var(--text-subtle);
+}
+
+.change-children-title {
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-subtle);
+}
+
+.change-children {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change-child {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.change-child svg {
+  position: relative;
+  top: 2px;
+  color: var(--text-subtle);
+}
+
+.change-child-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.change-child .change-mark-deleted {
+  color: var(--bad-mark);
+}
+
+.change-child .change-mark-created {
+  color: var(--ok-mark);
+}
+
+.change-child-summary {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.change-child-when,
+.change-children-more {
+  font-size: var(--text-xs);
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.change-when {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.change-when-inline {
+  display: none;
+}
+
+.change-gap {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px dashed var(--border);
+  background: var(--surface-2);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.change-gap svg {
+  flex: none;
+  align-self: center;
+  color: var(--text-subtle);
+}
+
+@media (max-width: 600px) {
+  .change {
+    grid-template-columns: 16px minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+
+  .change-when-end {
+    display: none;
+  }
+
+  .change-when-inline {
+    display: inline;
+    white-space: normal;
+  }
+
+  .change-child {
+    grid-template-columns: 14px minmax(0, 1fr);
+  }
+
+  .change-child-when {
+    grid-column: 2;
+  }
+
+  .change-gap {
+    padding: var(--space-2) var(--space-3);
+  }
+}

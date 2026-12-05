@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-06):** in progress: C4 (health history and last known good) done; C5 (the Changes page) next.
+**Status (2026-12-06):** in progress: C5 (the Changes page) done; C6 (history and last known good on detail pages) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -508,12 +508,13 @@ Goal: health and signals survive a restart, and every workload has an LKG when i
 
 Goal: the Changes page works on real clusters, live.
 
-- [ ] `/changes` endpoints and `changes` events on the stream; `docs/api.md`
-- [ ] `/kit`: the change row, rollout grouping, gap lines, actor and tag labels, in both themes, at
+- [x] `/changes` endpoints and `changes` events on the stream; `docs/api.md`
+- [x] `/kit`: the change row, rollout grouping, gap lines, actor and tag labels, in both themes, at
       375 px and wide
-- [ ] `pages/Changes.jsx`: filters, time range, grouping, "Show pods", live updates, paging
-- [ ] Sidebar entry and `g h`; "Changes" and "Changes in <namespace>" in the palette
-- [ ] The page says what it couldn't see, and when it has no history and why
+- [~] `pages/Changes.jsx`: filters, time range, grouping, ~~"Show pods"~~ "Show pods, ReplicaSets and
+      Jobs", live updates, paging (see notes)
+- [x] Sidebar entry and `g h`; "Changes" and "Changes in <namespace>" in the palette
+- [x] The page says what it couldn't see, and when it has no history and why
 
 ## Phase C6: History and last known good on detail pages
 
@@ -882,3 +883,55 @@ Goal: v1.7.0 is ready to tag.
     minutes after the rollback the current build pinned version 3 and let version 2 go.
 - **Checked:** `go test ./...` (the ledger and engine also with `-race`), `go vet` (also for
   Linux), `gofmt`, the frontend's tests and build.
+
+### C5: Changes page (2026-12-06)
+
+- **What was built.**
+  - **Endpoints.** `GET /changes` lists changes newest first, with server-side filters (namespace,
+    kind, actor, tag, op, time range) and cursor paging. A change to a Deployment, StatefulSet,
+    DaemonSet, CronJob or Job carries, under it, the changes to what it controls that followed it,
+    up to its next change or 15 minutes: a rollout is one row. Each answer includes the gaps in
+    its span, whether there's a store and whether this cluster is being recorded (and why not),
+    and the kinds Opscope can't read. `GET /changes/{id}` returns one change with its diff.
+  - **Live updates.** The ledger's writer reports each batch it writes, and the ledger publishes
+    `HistoryWritten`. The stream turns that into `changed` for the resource `changes`, so the page
+    reloads once the change is in the store, not before. On kind, a new label showed on the open
+    page about four seconds after `kubectl label`.
+  - **The page** (`g h`, after Issues): time range (last hour, 24 hours, 7 days, all), kind, actor
+    and tag filters, all in the URL, "Load older changes" a page at a time, and `?change=` to open
+    and scroll to a row. A row says what changed, on which object, who did it (with the release or
+    app) and the tags, and opens to the diff, loaded then, and what it caused. Gaps are lines
+    among the rows, and a change made during one says "between 23:28 and 23:53".
+  - **The diff** shows old and new values with "was" and "now" for screen readers, never colour
+    alone. A ConfigMap's or Secret's keys say "changed (value not kept)". Deleted objects aren't
+    linked, since their pages are gone.
+  - **When there's nothing to show:** with no store, the page says why ("OPSCOPE_STORE is off").
+    Recording paused (live data off) is a warning above history from before. Kinds Opscope can't
+    read are listed. An empty range says if Opscope wasn't watching for part of it.
+- **Changed from the plan:**
+  - **"Show pods" covers every owned object.** On multipass, a CronJob's Jobs would have been
+    rows of their own every five minutes: they have an owner, but no change of their owner caused
+    them. By default the list now leaves out every change to an object another object controls
+    (pods, ReplicaSets, a CronJob's Jobs, what containers started with). They show under the
+    change that caused them, and the switch, now "Show pods, ReplicaSets and Jobs", lists them as
+    rows too. The store gained `NoOwned` for this. It's what C3 counted as the top level.
+  - **`since` and `until` also take a span back from now** (`1h`, `7d`), so a page keeps one
+    address and its live reloads see what's new.
+  - **Summaries put labels and annotations last**, and a selector says it's a selector. On kind,
+    Argo CD's change read "annotation argocd.argoproj.io/tracking-id added, app shop → shopp";
+    it now reads "selector app shop → shopp, annotation … added".
+- **For C7:** the "no history" state points to a "Storage" section of the deployment docs, which C7
+  writes.
+- **Checked in the browser:**
+  - `/kit` in both themes.
+  - The page on kind after `changes.sh live`: every scenario change as a row with its actor and
+    tags, and the restart opening to its diff and ten caused changes, including "shop started with
+    changed configmap/shop-config". Live updates. 375 px wide (the time moves next to the tags).
+    `g h` keeps the namespace, and the palette has "Changes in changes-test".
+  - With the store off: the reason. On multipass (read-only), a schema-1 database from the C1
+    build was upgraded to schema 2 on start, and the page showed its empty state with the
+    restart's gap.
+  - On kind, the new cluster under the old ID was noticed: the earlier history removed, with a
+    `cluster_replaced` gap.
+- **Checked:** `go test ./...` (server and ledger also with `-race`), `go vet` (also for Linux),
+  `gofmt`, the frontend's 171 tests and build.

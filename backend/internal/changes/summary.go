@@ -52,6 +52,17 @@ func summarize(resource, op string, fields []field) string {
 			phrases[i] = lists[what].String()
 		}
 	}
+	// Labels and annotations last: they usually come along with the change
+	// that matters (Helm's and Argo CD's own annotations).
+	var front, back []string
+	for _, p := range phrases {
+		if strings.HasPrefix(p, "label") || strings.HasPrefix(p, "annotation") {
+			back = append(back, p)
+		} else {
+			front = append(front, p)
+		}
+	}
+	phrases = append(front, back...)
 	switch n := len(phrases); {
 	case n == 0:
 		return "updated"
@@ -147,6 +158,8 @@ func phrase(f field) string {
 	case len(g) >= 3 && g[len(g)-3] == "resources" && (g[len(g)-2] == "limits" || g[len(g)-2] == "requests"):
 		kind := strings.TrimSuffix(g[len(g)-2], "s") // limit, request
 		return fromTo(last+" "+kind, plain(f.old), plain(f.new), f.op)
+	case len(g) >= 3 && g[0] == "spec" && g[1] == "selector":
+		return fromTo("selector "+f.path[len(f.path)-1].key, plain(f.old), plain(f.new), f.op)
 	case len(g) == 2 && g[0] == "spec" && (last == "replicas" || last == "parallelism"):
 		return fromTo(last, plain(f.old), plain(f.new), f.op)
 	case last == "kubectl.kubernetes.io/restartedAt":

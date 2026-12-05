@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 // (collector.Set). Tests use a fake.
 type Feed interface {
 	Subscribe(buffer int) *bus.Subscription
+	Publish(e bus.Event)
 	Modes(cluster string) (status collector.Status, ok bool)
 	Cached(cluster, resource string) (objects []runtime.Object, ok bool)
 }
@@ -151,7 +153,7 @@ func NewLedger(s store.Store, feed Feed, logger *slog.Logger) *Ledger {
 	if err != nil {
 		logger.Warn("couldn't read the store's heartbeat", "error", err)
 	}
-	return &Ledger{
+	l := &Ledger{
 		stoppedFrom: prev,
 		store:       s,
 		writer:      store.NewWriter(s, writerQueue, logger),
@@ -163,6 +165,23 @@ func NewLedger(s store.Store, feed Feed, logger *slog.Logger) *Ledger {
 		settle:      settle,
 		clusters:    map[string]*ledgerCluster{},
 		wake:        make(chan struct{}, 1),
+	}
+	l.writer.OnWritten = l.written
+	return l
+}
+
+// written tells the pages that changes are in the store: once per cluster,
+// with the namespaces they're in.
+func (l *Ledger) written(b store.Batch) {
+	byCluster := map[string]map[string]bool{}
+	for _, c := range b.Changes {
+		if byCluster[c.Cluster] == nil {
+			byCluster[c.Cluster] = map[string]bool{}
+		}
+		byCluster[c.Cluster][c.Resource.Namespace] = true
+	}
+	for cluster, namespaces := range byCluster {
+		l.feed.Publish(bus.HistoryWritten{Cluster: cluster, Namespaces: slices.Sorted(maps.Keys(namespaces))})
 	}
 }
 

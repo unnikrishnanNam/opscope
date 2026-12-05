@@ -113,6 +113,15 @@ type HealthChanged struct {
 	Signals   []string // the IDs of the open signals behind To
 }
 
+// HistoryWritten says the ledger wrote changes to the history store, in
+// these namespaces ("" for cluster-wide kinds): the Changes page reads
+// them from there.
+type HistoryWritten struct {
+	Cluster    string
+	Namespaces []string
+}
+
+func (HistoryWritten) isEvent() {}
 func (ObjectChanged) isEvent()  {}
 func (CollectorGap) isEvent()   {}
 func (SignalRaised) isEvent()   {}

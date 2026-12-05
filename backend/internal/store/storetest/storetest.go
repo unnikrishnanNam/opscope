@@ -241,6 +241,7 @@ func changeFilters(t *testing.T, s store.Store) {
 		{"ops", store.ChangeQuery{Ops: []string{"created", "effective"}}, []string{"3", "2"}},
 		{"since and until", store.ChangeQuery{Since: at(time.Minute), Until: at(3 * time.Minute)}, []string{"4", "3", "2"}},
 		{"no pods", store.ChangeQuery{NoPods: true}, []string{"6", "5", "4", "1"}},
+		{"no owned", store.ChangeQuery{NoOwned: true}, []string{"6", "5", "4", "1"}},
 		{"combined", store.ChangeQuery{Namespace: "shop", NoPods: true, Actors: []string{"person"}}, []string{"4"}},
 	} {
 		tc.q.Cluster = "c1"

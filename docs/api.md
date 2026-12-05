@@ -295,6 +295,79 @@ started:
 `health` is `null` for a kind no detector reads, and for an object Opscope doesn't hold.
 `resource` must be a kind Opscope knows (`400` otherwise).
 
+### `GET /api/clusters/{id}/changes`
+
+The Change log: every change Opscope saw to the cluster's objects, newest first, a page at a time,
+from the history store. Query parameters, all optional: `namespace`; `kind`, `actor` (`person`,
+`automation`, `controller`, `unknown`), `risk` (tags) and `op` (`created`, `updated`, `deleted`,
+`effective`), each one or more, comma-separated; `since` and `until`, RFC 3339 times or a span back
+from now (`1h`, `24h`, `7d`); `pods=true`, to list changes to objects others control (pods,
+ReplicaSets, a CronJob's Jobs) as rows of their own; `limit` (100 by default, at most 200); and
+`cursor`, the previous page's `next`.
+
+```json
+{
+  "stored": true,
+  "recording": true,
+  "historySince": "2026-12-06T09:12:40Z",
+  "partial": [{ "resource": "secrets", "reason": "not allowed" }],
+  "rows": [
+    {
+      "id": "6b2f0e…",
+      "cluster": "lab",
+      "resource": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+      "op": "updated",
+      "version": 4,
+      "resourceVersion": "48211",
+      "seen": "2026-12-06T10:02:11Z",
+      "actor": {
+        "class": "automation",
+        "managers": ["helm"],
+        "source": { "tool": "helm", "name": "shop" },
+        "evidence": ["managedFields: helm Apply at 2026-12-06T10:02:11Z", "meta.helm.sh/release-name: shop"]
+      },
+      "risk": ["image", "resources"],
+      "summary": "image web:1.4 → web:1.5, cpu limit 200m → 500m",
+      "children": [
+        { "id": "…", "resource": { "resource": "replicasets", "kind": "ReplicaSet", "name": "web-7cdddb7cc9", "…": "…" }, "owner": { "…": "…" }, "op": "created", "summary": "created", "…": "…" },
+        { "id": "…", "resource": { "resource": "pods", "kind": "Pod", "name": "web-7cdddb7cc9-2nmgq", "…": "…" }, "op": "effective", "summary": "web started with changed configmap/web-config", "…": "…" }
+      ]
+    }
+  ],
+  "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }],
+  "next": "MTc2NDk…"
+}
+```
+
+A row is one change: `op` is `created`, `updated`, `deleted`, or `effective` (what a container
+started with, when that differed from its last start). `actor` says who made it, from the object's
+`managedFields`: `class` is `person` (kubectl, k9s), `automation` (Helm, Argo CD, Flux, Terraform),
+`controller` (the cluster's own) or `unknown`, with the `managers` behind it, the release or
+application it came from (`source`), and the entries it was read from (`evidence`). It names a
+program, never a user. `risk` lists the change's tags (`docs/design/change-log.md`, "Risk tags").
+`between` (`from`, `to`) is set on a change made while Opscope wasn't watching: it happened
+somewhere in that span. Lists leave the diff out.
+
+A change to a Deployment, StatefulSet, DaemonSet, CronJob or Job has under it, in `children`
+(oldest first), the changes to the objects it controls that followed it, up to its next change or
+15 minutes: a rollout's ReplicaSet and pods, what their containers started with. At most 100;
+`moreChildren` says there were more. Those changes aren't rows of their own.
+
+`gaps` are the times in the page's span when Opscope wasn't watching (`opscope_stopped`,
+`stopped`, `unreachable`), may have missed changes (`relist`, `subscriber_lagged`,
+`store_behind`; with `resource` when it was one kind), or when the cluster's ID began pointing at a
+different cluster (`cluster_replaced`). `stored` is `false` without a history store, with `reason`
+saying why, and no rows; `recording` is `false` while changes aren't being recorded (live data
+off, or the cluster not watched yet), with `reason`. `partial` lists the kinds Opscope can't read,
+whose changes aren't recorded.
+
+### `GET /api/clusters/{id}/changes/{change}`
+
+One change by its `id`, with its diff: `diff` lists each changed `field` with its `path`
+(`spec.template.spec.containers[web].image`, lists by their key), `op` (`add`, `remove`, `change`)
+and its `old` and `new` values. A ConfigMap's or Secret's keys have no values: only that they
+changed. `404` for an ID that isn't in history.
+
 ### `GET /api/clusters/{id}/names`
 
 Every object's resource type, UID, namespace and name, for search. Events are not included.
@@ -432,7 +505,7 @@ data: {}
 | Event       | When                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------ |
 | `status`    | First, and whenever `state` or a kind's mode changes; `/live` without counts or errors      |
-| `changed`   | Objects of `resource` were added, changed or deleted, in `namespaces` (left out for cluster-wide kinds); at most once a second per resource. `"resource":"issues"` means a signal opened or resolved, or an object's health changed, in those namespaces |
+| `changed`   | Objects of `resource` were added, changed or deleted, in `namespaces` (left out for cluster-wide kinds); at most once a second per resource. `"resource":"issues"` means a signal opened or resolved, or an object's health changed, in those namespaces; `"resource":"changes"`, that changes in those namespaces are in history, for the Changes page |
 | `resync`    | Changes may have been missed (the stream fell behind): fetch everything again              |
 | `heartbeat` | Every 15 seconds, so proxies keep the connection and a client can tell it's alive          |
 

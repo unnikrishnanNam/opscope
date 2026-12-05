@@ -114,6 +114,9 @@ func main() {
 	} else {
 		logger.Info("history is off", "reason", storeStatus.Reason)
 	}
+	if history != nil {
+		cfg.History = history
+	}
 	cfg.Store = func(ctx context.Context) store.Status {
 		if history == nil {
 			return storeStatus

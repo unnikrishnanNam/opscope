@@ -250,8 +250,12 @@ type ChangeQuery struct {
 	// NoPods leaves out changes to pods themselves (their effective
 	// records too); a workload's own changes stay.
 	NoPods bool
-	Limit  int    // 0 means DefaultLimit; at most MaxLimit
-	Cursor string // from the previous page's Next
+	// NoOwned leaves out changes to objects another object controls (an
+	// owner is set): pods, ReplicaSets, a CronJob's Jobs. What a workload's
+	// change causes is listed under it instead.
+	NoOwned bool
+	Limit   int    // 0 means DefaultLimit; at most MaxLimit
+	Cursor  string // from the previous page's Next
 }
 
 // Paging limits.

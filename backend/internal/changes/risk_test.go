@@ -73,6 +73,10 @@ func TestSummaries(t *testing.T) {
 			`{"spec":{"template":{"spec":{"containers":[{"name":"web"},{"name":"proxy"}]}}}}`, "container proxy added"},
 		{"deployments", `{"spec":{"minReadySeconds":0}}`, `{"spec":{"minReadySeconds":10}}`, "minReadySeconds 0 → 10"},
 		{"deployments", `{"metadata":{"labels":{"a":"1"}}}`, `{"metadata":{"labels":{"a":"2","b":"1"}}}`, "label a changed, b added"},
+		// Argo CD's tracking annotation comes along; the selector is the news.
+		{"services", `{"metadata":{"name":"shop"},"spec":{"selector":{"app":"shop"}}}`,
+			`{"metadata":{"name":"shop","annotations":{"argocd.argoproj.io/tracking-id":"x"}},"spec":{"selector":{"app":"shopp"}}}`,
+			"selector app shop → shopp, annotation argocd.argoproj.io/tracking-id added"},
 	} {
 		a, _ := NormalizeJSON(c.resource, []byte(c.a))
 		b, _ := NormalizeJSON(c.resource, []byte(c.b))

@@ -353,6 +353,9 @@ func (s *DB) Changes(ctx context.Context, q store.ChangeQuery) (store.Page[store
 	if q.NoPods {
 		add("resource <> 'pods'")
 	}
+	if q.NoOwned {
+		add("owner_uid = ''")
+	}
 	if !q.Since.IsZero() {
 		add("seen >= ?", ms(q.Since))
 	}

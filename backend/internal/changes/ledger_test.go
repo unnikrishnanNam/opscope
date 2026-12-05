@@ -41,6 +41,7 @@ func newFeed() *fakeFeed {
 }
 
 func (f *fakeFeed) Subscribe(n int) *bus.Subscription { return f.bus.Subscribe(n) }
+func (f *fakeFeed) Publish(e bus.Event)               { f.bus.Publish(e) }
 
 func (f *fakeFeed) Modes(cluster string) (collector.Status, bool) {
 	f.mu.Lock()

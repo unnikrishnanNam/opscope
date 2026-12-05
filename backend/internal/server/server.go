@@ -26,6 +26,8 @@ type Config struct {
 	// Store reports the history store's status for /api/health; nil reports
 	// none.
 	Store func(context.Context) store.Status
+	// History is the history store the Changes page reads; nil without one.
+	History store.Store
 }
 
 // New returns an http.Handler with every route registered.
@@ -56,6 +58,9 @@ func New(cfg Config, manager *clusters.Manager, live *collector.Set, graphs grap
 	mux.HandleFunc("GET /api/clusters/{id}/issues", getIssues(manager, issues, live.Source))
 	mux.HandleFunc("GET /api/clusters/{id}/issues/{signal}", getIssue(manager, issues, live.Source))
 	mux.HandleFunc("GET /api/clusters/{id}/health", getHealth(manager, issues, live.Source))
+	// The Change log, and one change with its diff.
+	mux.HandleFunc("GET /api/clusters/{id}/changes", listChanges(manager, live, cfg))
+	mux.HandleFunc("GET /api/clusters/{id}/changes/{change}", getChange(manager, cfg))
 
 	// Every object's name, for the command palette (also beats {resource}).
 	mux.HandleFunc("GET /api/clusters/{id}/names", listNames(manager, live))
