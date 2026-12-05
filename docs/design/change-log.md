@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-11-23):** planned. C0 is written and waiting for review.
+**Status (2026-12-05):** in progress: C0 reviewed, C1 (the store) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -58,6 +58,7 @@ and the next phase starts only after that.
   - **Rejected:** bbolt (hand-written indexes, and a second query layer in v1.8); standard-library
     files (the same, plus compaction written by hand); the cgo SQLite driver (breaks the build);
     a time-series database (the storage design explains why the ledger isn't time series).
+    (Answered in review, 2026-12-05.)
 - **One conformance suite, written now.** `internal/store/storetest` runs every `Store` method's
   contract against a backend. SQLite runs it in this release; Postgres runs the same suite in v1.8,
   so the two can't drift apart.
@@ -175,7 +176,7 @@ and the next phase starts only after that.
   (v1.4). The transform will also keep a short hash per key, so the ledger can say "keys `LOG_LEVEL`
   and `DB_HOST` changed, `FEATURE_X` added" without storing a value. Values stay out of the cache
   and the store, as now: people put things in ConfigMaps that should have been Secrets, and the
-  detail page reads values directly when someone looks. See [open question 3](#open-questions).
+  detail page reads values directly when someone looks. (Answered in review, 2026-12-05.)
 - **Secrets: key names always; which keys changed only with the optional Secret role.** Without
   the role, Secrets aren't in the cache, so there is nothing to record. With it, the transform
   computes an HMAC-SHA256 of each value, keyed with a random secret Opscope generates once and
@@ -212,8 +213,7 @@ and the next phase starts only after that.
   `rollout_stuck`, …): never inferred from neighbours. A CronJob's only signal is
   `reference_missing`, which says nothing about whether its runs succeed, and a Job runs once, so
   neither gets an LKG in this release. Five minutes keeps a rollout
-  that is briefly healthy before it starts crash-looping from counting. See
-  [open question 5](#open-questions).
+  that is briefly healthy before it starts crash-looping from counting. (Answered in review, 2026-12-05.)
 - **LKG is computed from stored history, not kept as a flag.** It is a query over versions and
   health transitions, so it is correct after a restart and can be asked for any time
   (`LKG(uid, at)`, contract 2), which diagnosis needs in v1.10.
@@ -242,7 +242,7 @@ and the next phase starts only after that.
 - **By age, per class, with a size cap underneath.** Starting defaults, which C3 checks against
   measured growth: changes and versions 14 days; pod creations, deletions and effective records 3
   days (pods churn); health transitions, signal occurrences and gaps 30 days. A version that is a
-  workload's current LKG is kept until a newer one replaces it, however old.
+  workload's current LKG is kept until a newer one replaces it, however old. (Answered in review, 2026-12-05.)
 - **The store never fills its volume.** Retention also deletes the oldest rows once the database
   passes 80% of the filesystem it lives on (read with `statfs` from the standard library), and the
   store status says it did. `OPSCOPE_HISTORY_DAYS` changes the age for changes and versions;
@@ -262,8 +262,7 @@ and the next phase starts only after that.
   rebuilt cluster, as happened with multipass), the old history isn't mixed in: it is closed, and
   the new one starts fresh, with a note. Without `get` on namespaces this check is skipped, and the
   store status says so.
-- **Removing a cluster in the UI deletes its history,** and the confirmation dialog says so. See
-  [open question 6](#open-questions).
+- **Removing a cluster in the UI deletes its history,** and the confirmation dialog says so. (Answered in review, 2026-12-05.)
 
 ### Pages
 
@@ -276,7 +275,7 @@ and the next phase starts only after that.
 - **A rollout is one row, not thirty.** The pods, ReplicaSets and effective records a Deployment's
   change causes are grouped under it (by owner and a short time window, like v1.6 groups pod
   signals), and open to show them. Pod changes don't show as rows of their own by default; a
-  "Show pods" filter shows them. See [open question 7](#open-questions).
+  "Show pods" filter shows them. (Answered in review, 2026-12-05.)
 - **History tab** on every detail page, after Events. Its shortcut is `5` everywhere, so Logs keeps
   `4` on pods and each tab keeps one key on every page. It shows the object's versions on a
   timeline with its health transitions alongside, each version with its actor, source and tags.
@@ -423,8 +422,7 @@ without polling. All of it goes into `docs/api.md`.
 - **The Deployment stays a Deployment, with `strategy: Recreate`.** A ReadWriteOnce volume can't be
   mounted by the old and the new pod at once, and SQLite wants one writer. The storage design's
   StatefulSet behaves the same with one replica, but switching kinds would leave the old Deployment
-  running after `kubectl apply`; it can come with the Helm chart in v1.8. See
-  [open question 2](#open-questions).
+  running after `kubectl apply`; it can come with the Helm chart in v1.8. (Answered in review, 2026-12-05.)
 - **Clusters without a default StorageClass:** the claim stays Pending and so does the pod.
   `docs/deployment.md` says how to see that and how to switch back to an `emptyDir` (history then
   lasts until the pod is replaced, and the pages say "history since 10:42").
@@ -436,7 +434,7 @@ without polling. All of it goes into `docs/api.md`.
 Goal: this record is reviewed before the work starts.
 
 - [x] Record written on `docs/change-log`
-- [ ] Reviewed, open questions answered and moved into Decisions
+- [x] Reviewed, open questions answered and moved into Decisions
 
 ## Phase C1: Store
 
@@ -549,7 +547,8 @@ Goal: v1.7.0 is ready to tag.
 - **Keyframes, `StateAt(T)`, Topology at a time, comparing two moments:** the time machine, v1.8.
 - **Root causes** ("it broke because the limit was lowered"): diagnosis, v1.10. This release says
   what changed, not whether that's why something broke.
-- **ConfigMap values in diffs:** see open question 3.
+- **ConfigMap values in diffs:** per-key hashes only, see
+  [ConfigMaps and Secrets](#configmaps-and-secrets).
 - **Who, as a person:** that needs the API server's audit log.
 - **History of Events and EndpointSlices:** see [What the ledger records](#what-the-ledger-records).
 - **Summaries of old history:** see [Retention](#retention).
@@ -559,23 +558,16 @@ Goal: v1.7.0 is ready to tag.
 
 ## Open questions
 
-1. **SQLite.** The storage design picked embedded SQLite over bbolt and plain files, and the engine
-   plan left the choice to this record. Proposed: SQLite (`modernc.org/sqlite`), with the reason
-   and the measured 4.4 MB above. Is that cost acceptable?
-2. **The manifest.** Proposed: a PVC named `opscope-data` (reusing the documented name), 1 GiB to
-   start, a Deployment with `strategy: Recreate`, and the StatefulSet left for the Helm chart in
-   v1.8. Or switch to a StatefulSet now?
-3. **ConfigMap values.** Proposed: per-key hashes only, so a diff says which keys changed but not
-   from what to what. Storing values would make "was / now" possible for config in v1.11, at the
-   cost of keeping them in the cache and the store. Hashes only for now?
-4. **Retention defaults.** Proposed: changes and versions 14 days, pod records 3 days, health,
-   signals and gaps 30 days, capped at 80% of the volume. C3 checks them against measured growth.
-5. **What counts as last known good.** Proposed: the newest version that was healthy for five
-   minutes in a row while current.
-6. **Removing a cluster.** Proposed: its history is deleted with it, and the dialog says so. The
-   alternative is keeping it until retention removes it, which keeps data nobody can see.
-7. **Pods on the Changes page.** Proposed: grouped under their workload's change and hidden as rows
-   of their own unless "Show pods" is on.
+1. ~~**SQLite.**~~ Answered: SQLite (`modernc.org/sqlite`), as proposed (see Decisions).
+2. ~~**The manifest.**~~ Answered: a PVC named `opscope-data`, a Deployment with
+   `strategy: Recreate`; the StatefulSet waits for the Helm chart in v1.8.
+3. ~~**ConfigMap values.**~~ Answered: per-key hashes only.
+4. ~~**Retention defaults.**~~ Answered: as proposed, checked in C3 against measured growth.
+5. ~~**What counts as last known good.**~~ Answered: healthy for five minutes in a row while
+   current.
+6. ~~**Removing a cluster.**~~ Answered: its history is deleted with it, and the dialog says so.
+7. ~~**Pods on the Changes page.**~~ Answered: grouped under their workload's change, hidden as
+   rows unless "Show pods" is on.
 
 ## Phase notes
 
@@ -596,3 +588,5 @@ Goal: v1.7.0 is ready to tag.
   today: multipass wasn't reachable. It moved into C1.
 - The plan's actor class "human" is named `person` here, and the plan's risk tags gained `ports`,
   `scheduling`, `storage`, `routing`, `restart` and `lifecycle` (see Decisions).
+- Reviewed on 2026-12-05: the seven open questions were answered as proposed and moved into
+  Decisions. Dependabot's #21 has since been replaced by #26.
