@@ -188,6 +188,7 @@ cluster: what the overview's counts are made of.
   "built": "live",
   "partial": [{ "resource": "gateways", "code": "not_installed", "reason": "not installed" }],
   "historySince": "2026-11-16T14:53:38Z",
+  "stored": true,
   "kinds": { "pods": 11, "deployments": 3, "services": 2 },
   "types": { "crash_loop": 2, "replicas_unavailable": 3, "selector_matches_nothing": 1 }
 }
@@ -196,7 +197,12 @@ cluster: what the overview's counts are made of.
 `built` is `live` when the Signal engine keeps the cluster up to date from its watch cache, and
 `on_request` when the answer was worked out for this request (live data off, or the cache still on
 its first list): then there's no history, so `historySince` and signals' `firstSeen` are left out,
-and containers' logs aren't read. `partial` lists the kinds
+and containers' logs aren't read. `stored` is `true` when signals and health are kept in the
+history store: they carry on when Opscope restarts (a signal still open is the same occurrence,
+with the same `firstSeen`), `historySince` is when the cluster's history began, and resolved
+signals go back as far as retention keeps them (30 days by default). Without a store
+(`OPSCOPE_STORE=off`, or `/data` not writable) they're in memory, and resolved ones are kept for an
+hour. `partial` lists the kinds
 the detectors couldn't read, as the graph's answers do. Without the Secret role there are no
 certificate checks; without Gateway API, no route or Gateway signals.
 
@@ -204,7 +210,8 @@ certificate checks; without Gateway API, no route or Gateway signals.
 
 The Issues feed: the Signal engine's signals, a workload's pods grouped. Query parameters, all
 optional: `namespace`; `state` (`open`, the default, with open and going-away signals, or
-`resolved`, those resolved in the last hour); `severity` (`critical`, `warning` or `info`); `type`,
+`resolved`: from history when `stored`, the newest 1,000, else those resolved in the last hour);
+`severity` (`critical`, `warning` or `info`); `type`,
 one or more signal types, comma-separated; `kind`, the objects' kind by URL name
 (`deployments`).
 
@@ -213,6 +220,7 @@ one or more signal types, comma-separated; `kind`, the objects' kind by URL name
   "built": "live",
   "partial": [],
   "historySince": "2026-11-17T14:54:10Z",
+  "stored": true,
   "open": 27,
   "resolved": 1,
   "groups": [
@@ -255,21 +263,24 @@ A group is one signal, or the signals of one type on several pods of one workloa
 worst first, then newest. `open` and `resolved` count the groups in `namespace` on either tab,
 whatever the other filters. A signal's `id` is derived from its cluster, object UID and type, so it
 stays the same across restarts. `state` is `open`, `resolving` (its condition went away less than a
-minute ago) or `resolved` (with `resolved`, when); `stale` is set while Opscope has missed changes
+minute ago) or `resolved` (with `resolved`, when; and `resolvedFrom` when it went away while
+Opscope was stopped, so it resolved somewhere between the two); `stale` is set while Opscope has missed changes
 to the object's kind and hasn't read it again. `evidence` says what the signal was read from:
 `source` is `field` (`field`, `value`), `event` (`event`: `uid`, `reason`, `count`, `lastSeen`),
 `log` (`pattern` and `matches`, or `value`; never a log line) or `metric` (`field`, `value`).
-`built`, `partial` and `historySince` are as for `/health/counts`. The signal types are listed in
+`built`, `partial`, `historySince` and `stored` are as for `/health/counts`. The signal types are listed in
 `docs/design/issues.md` ("Vocabulary").
 
 ### `GET /api/clusters/{id}/issues/{signal}`
 
-One signal by its `id`, open or resolved in the last hour, with all its evidence; `404` otherwise.
+One signal by its `id`, open or resolved, with all its evidence: its newest occurrence from
+history when it's no longer in memory; `404` otherwise.
 
 ### `GET /api/clusters/{id}/health?resource=&namespace=&name=`
 
 One object's health, its signals (open, going away, and resolved in the last hour) and how its
-health changed since Opscope started:
+health changed: from history when `stored`, as far back as retention keeps it, else since Opscope
+started:
 
 ```json
 {

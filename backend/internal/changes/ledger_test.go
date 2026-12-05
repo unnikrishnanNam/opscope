@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 
 	"opscope/internal/bus"
 	"opscope/internal/collector"
+	"opscope/internal/signals"
 	"opscope/internal/store"
 	"opscope/internal/store/sqlite"
 )
@@ -486,5 +488,124 @@ func TestNoValuesReachTheStore(t *testing.T) {
 	}
 	if !bytes.Contains(all, []byte("SQLite format 3")) {
 		t.Fatal("the database file wasn't read")
+	}
+}
+
+func signalJSON(t *testing.T, s signals.Signal) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Signals and health from the bus are kept; a signal still open after a
+// restart, which the engine raises again with the same start, stays one
+// occurrence.
+func TestLedgerKeepsSignalsAndHealth(t *testing.T) {
+	dir := t.TempDir()
+	feed := newFeed()
+	feed.set("c1", "namespaces", namespace("kube-system", "ks-1"))
+	h := start(t, feed, dir)
+	h.waitFor("the cluster's history", func() bool { _, err := h.db.Cluster(context.Background(), "c1"); return err == nil })
+
+	opened := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	sig := signals.Signal{ID: "sig1", Type: "crash_loop", Severity: signals.Critical, Cluster: "c1",
+		Resource: signals.Ref{UID: "p1", Resource: "pods", Kind: "Pod", Namespace: "shop", Name: "web-1"},
+		Owner:    &signals.Ref{UID: "d1", Resource: "deployments", Kind: "Deployment", Namespace: "shop", Name: "web"},
+		Message:  "Restarted 3 times", FirstSeen: opened, LastSeen: opened, Count: 3, State: signals.Open,
+		Evidence: []signals.Evidence{{Source: "field", Field: "status.containerStatuses[app].restartCount", Value: "3"}}}
+	feed.bus.Publish(bus.SignalRaised{Cluster: "c1", ID: "sig1", At: opened, Signal: signalJSON(t, sig)})
+	feed.bus.Publish(bus.HealthChanged{Cluster: "c1", UID: "p1", From: signals.Healthy, To: signals.Failing, At: opened, Signals: []string{"sig1"}})
+	occurrences := func() []store.Occurrence {
+		o, _ := h.db.Occurrences(context.Background(), store.OccurrenceQuery{Cluster: "c1"})
+		return o
+	}
+	h.waitFor("the occurrence", func() bool { return len(occurrences()) == 1 })
+	if o := occurrences()[0]; o.Message != "Restarted 3 times" || o.Owner == nil || o.Owner.UID != "d1" || !o.Opened.Equal(opened) {
+		t.Errorf("%+v", o)
+	}
+	ts, _ := h.db.Transitions(context.Background(), store.TransitionQuery{Cluster: "c1"})
+	if len(ts) != 1 || ts[0].To != signals.Failing || !slices.Equal(ts[0].Signals, []string{"sig1"}) {
+		t.Errorf("transitions %+v", ts)
+	}
+	h.stop()
+
+	// After the restart, history says it was open; the engine finds it
+	// still open, and raises it again as the same occurrence.
+	h = start(t, feed, dir)
+	defer h.stop()
+	hist := NewLedger(h.db, feed, slog.New(slog.DiscardHandler)).History()
+	open, err := hist.Open(context.Background(), "c1")
+	if err != nil || len(open) != 1 || open[0].ID != "sig1" || !open[0].FirstSeen.Equal(opened) || open[0].Title == "" {
+		t.Fatalf("open after the restart: %+v %v", open, err)
+	}
+	if hist.Stopped().IsZero() {
+		t.Error("the restart knows when Opscope stopped")
+	}
+	h.waitFor("the restart's gap: the new ledger has the cluster", func() bool {
+		gaps, _ := h.db.Gaps(context.Background(), "c1", time.Time{}, time.Time{})
+		return len(gaps) == 1
+	})
+	sig.Count, sig.LastSeen = 9, time.Now().Truncate(time.Millisecond)
+	feed.bus.Publish(bus.SignalRaised{Cluster: "c1", ID: "sig1", At: time.Now(), Signal: signalJSON(t, sig)})
+	h.waitFor("the count to move on", func() bool { o := occurrences(); return len(o) == 1 && o[0].Count == 9 })
+
+	// It resolves while Opscope is stopped: closed between.
+	stopped := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	resolvedAt := time.Now().Truncate(time.Millisecond)
+	sig.State, sig.Resolved, sig.ResolvedFrom = signals.Resolved, &resolvedAt, &stopped
+	feed.bus.Publish(bus.SignalResolved{Cluster: "c1", ID: "sig1", At: resolvedAt, From: stopped, Signal: signalJSON(t, sig)})
+	h.waitFor("the resolve", func() bool { o := occurrences(); return len(o) == 1 && !o[0].Resolved.IsZero() })
+	if o := occurrences()[0]; !o.ResolvedFrom.Equal(stopped) {
+		t.Errorf("resolved between: %+v", o)
+	}
+	resolved, _ := hist.Resolved(context.Background(), "c1")
+	if len(resolved) != 1 || resolved[0].ResolvedFrom == nil || resolved[0].State != signals.Resolved {
+		t.Errorf("the Issues page's Resolved tab: %+v", resolved)
+	}
+}
+
+func TestLedgerPinsLastKnownGood(t *testing.T) {
+	ctx := context.Background()
+	db := lkgStore(t, t.TempDir())
+	l := NewLedger(db, newFeed(), slog.New(slog.DiscardHandler))
+	db.Write(ctx, store.Batch{Versions: []store.Version{webVersion(1, mins(0), "")}})
+	e := &entry{ref: webVersion(1, mins(0), "").Resource, version: 1, seen: mins(0), lkg: -1}
+	c := &ledgerCluster{id: "c1", index: map[string]*entry{"d1": e}, health: map[string]store.Transition{}, readyAt: mins(0)}
+
+	l.pinLastKnownGood(ctx, c, mins(3))
+	if e.lkg != -1 {
+		t.Fatal("not healthy for five minutes yet")
+	}
+	l.pinLastKnownGood(ctx, c, mins(6))
+	pinned := func() []int {
+		vs, _ := db.Versions(ctx, "c1", "d1")
+		var out []int
+		for _, v := range vs {
+			if v.Pinned {
+				out = append(out, v.Version)
+			}
+		}
+		return out
+	}
+	if !slices.Equal(pinned(), []int{1}) || e.lkg != 1 {
+		t.Fatalf("pinned %v", pinned())
+	}
+	// A new version, healthy for five minutes: it's pinned, the old one let go.
+	db.Write(ctx, store.Batch{Versions: []store.Version{webVersion(2, mins(10), "")}})
+	e.version, e.seen = 2, mins(10)
+	l.pinLastKnownGood(ctx, c, mins(16))
+	if !slices.Equal(pinned(), []int{2}) {
+		t.Errorf("pinned %v", pinned())
+	}
+	// Failing now: nothing changes.
+	db.Write(ctx, store.Batch{Versions: []store.Version{webVersion(3, mins(20), "")}})
+	e.version, e.seen = 3, mins(20)
+	c.health["d1"] = store.Transition{UID: "d1", To: signals.Failing, At: mins(21)}
+	l.pinLastKnownGood(ctx, c, mins(40))
+	if !slices.Equal(pinned(), []int{2}) {
+		t.Errorf("pinned %v", pinned())
 	}
 }

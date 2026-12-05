@@ -437,7 +437,9 @@ func transitions(t *testing.T, s store.Store) {
 func occurrences(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	o := store.Occurrence{Cluster: "c1", Signal: "sig1", Resource: ref("p1", "pods", "shop", "web-1"), Type: "crash_loop",
-		Severity: "critical", Opened: at(0), Count: 1, Evidence: json.RawMessage(`[{"source":"field"}]`)}
+		Severity: "critical", Opened: at(0), Count: 1, Evidence: json.RawMessage(`[{"source":"field"}]`),
+		Message: "Restarted 3 times", Owner: &store.Ref{UID: "d1", Resource: "deployments", Kind: "Deployment", Namespace: "shop", Name: "web"},
+		LastSeen: at(time.Minute)}
 	write(t, s, store.Batch{Occurrences: []store.Occurrence{o}})
 	open, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", Open: true})
 	if len(open) != 1 || !open[0].Resolved.IsZero() || string(open[0].Evidence) != `[{"source":"field"}]` {
@@ -446,9 +448,13 @@ func occurrences(t *testing.T, s store.Store) {
 	if !reflect.DeepEqual(open[0], o) {
 		t.Errorf("round trip:\n got %+v\nwant %+v", open[0], o)
 	}
-	// The same occurrence again moves on: resolved, a higher count.
-	o.Resolved, o.Count = at(time.Hour), 14
+	// The same occurrence again moves on: resolved, between a stop and a
+	// restart, a higher count, a new message.
+	o.Resolved, o.ResolvedFrom, o.Count, o.Message, o.LastSeen = at(time.Hour), at(50*time.Minute), 14, "Restarted 14 times", at(time.Hour)
 	write(t, s, store.Batch{Occurrences: []store.Occurrence{o}})
+	if all, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1"}); len(all) != 1 || !reflect.DeepEqual(all[0], o) {
+		t.Errorf("updated round trip:\n got %+v\nwant %+v", all, o)
+	}
 	if open, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", Open: true}); len(open) != 0 {
 		t.Errorf("still open after resolving: %+v", open)
 	}

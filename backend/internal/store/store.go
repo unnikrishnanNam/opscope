@@ -209,15 +209,21 @@ type Transition struct {
 // Occurrence is one stretch of time a signal was open. A signal that
 // resolves and comes back is a new occurrence with the same signal ID.
 type Occurrence struct {
-	Cluster  string          `json:"cluster"`
-	Signal   string          `json:"signal"` // the signal's ID
-	Resource Ref             `json:"resource"`
-	Type     string          `json:"type"`
-	Severity string          `json:"severity"`
-	Opened   time.Time       `json:"opened"`
-	Resolved time.Time       `json:"resolved,omitzero"` // zero while open
-	Count    int64           `json:"count"`
-	Evidence json.RawMessage `json:"evidence,omitempty"`
+	Cluster  string    `json:"cluster"`
+	Signal   string    `json:"signal"` // the signal's ID
+	Resource Ref       `json:"resource"`
+	Type     string    `json:"type"`
+	Severity string    `json:"severity"`
+	Opened   time.Time `json:"opened"`
+	Resolved time.Time `json:"resolved,omitzero"` // zero while open
+	// ResolvedFrom is set when it went away while Opscope was stopped: it
+	// resolved somewhere between ResolvedFrom and Resolved.
+	ResolvedFrom time.Time       `json:"resolvedFrom,omitzero"`
+	Count        int64           `json:"count"`
+	Message      string          `json:"message,omitempty"`
+	Owner        *Ref            `json:"owner,omitempty"` // the workload it's grouped under
+	LastSeen     time.Time       `json:"lastSeen,omitzero"`
+	Evidence     json.RawMessage `json:"evidence,omitempty"`
 }
 
 // Cluster is what the store records about a cluster.

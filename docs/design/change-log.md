@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-06):** in progress: C3 (the ledger) done; C4 (health history and last known good) next.
+**Status (2026-12-06):** in progress: C4 (health history and last known good) done; C5 (the Changes page) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -494,13 +494,14 @@ Goal: every change is recorded, with gaps and reconciliation, and nothing record
 
 Goal: health and signals survive a restart, and every workload has an LKG when it has one.
 
-- [ ] The ledger stores transitions and occurrences; `HealthChanged` carries signal IDs
-- [ ] The Signal engine reads history back after a restart; open occurrences continue or close
+- [x] The ledger stores transitions and occurrences; `HealthChanged` carries signal IDs
+- [x] The Signal engine reads history back after a restart; open occurrences continue or close
       "between"
-- [ ] `LKG(uid, at)` from versions and transitions; following pods to owners and ConfigMaps and
-      Secrets to the workloads that use them
-- [ ] The Issues page's Resolved tab reads the store
-- [ ] Tests: a rollout that breaks after three minutes isn't an LKG; a restart doesn't lose or
+- [~] `LKG(uid, at)` from versions and transitions, and a workload's pods (see notes); following
+      pods to owners; ConfigMaps and Secrets: the keys changed since a time, with the workloads
+      that use them found through the graph in C6
+- [x] The Issues page's Resolved tab reads the store
+- [x] Tests: a rollout that breaks after three minutes isn't an LKG; a restart doesn't lose or
       duplicate an occurrence; LKG is the same before and after a restart
 
 ## Phase C5: Changes page
@@ -825,3 +826,59 @@ Goal: v1.7.0 is ready to tag.
   `gofmt`, and the frontend's tests. The no-values test runs Secrets and ConfigMaps with known
   values through the collector's transform and the ledger, then searches the database file, its
   WAL and the ledger's log for each value, plain and in base64.
+
+### C4: Health history and last known good (2026-12-06)
+
+- **What was built.**
+  - **Signals and health go to the store.** The ledger keeps each signal occurrence and each
+    health transition from the bus. `SignalRaised` and `SignalResolved` carry the signal as the
+    engine has it (as JSON, since the bus can't import `signals`), and `HealthChanged` carries the
+    IDs of the signals behind it. An occurrence is keyed by its signal and when it opened, so
+    raising it again only moves its count, message and evidence on. Migration `002_occurrences.sql`
+    adds what the Resolved tab shows of a signal that's only in history: message, owner, last seen,
+    and `resolved_from`. A database the C1 to C3 builds made is brought up to date, and a test
+    checks it.
+  - **After a restart, the engine reads history back** through `signals.History`, which the ledger
+    provides, so `signals` still doesn't import the store. Before a cluster's world is first filled,
+    it's given each object's last health and the signals that were open. A signal found open again
+    is the same occurrence, with its first `firstSeen`. A failing object that's still failing
+    gets no new transition. A signal that isn't found once the world has had every kind for a
+    minute (`resolveAfter`, long enough for the timed detectors) is closed with
+    `resolvedFrom` set to the last heartbeat: it resolved somewhere between. One still waiting out
+    its type's `Wait` is left to open, and continue.
+  - **The Issues page:** answers say `stored`. With a store, the tab is "Resolved" rather than
+    "Resolved in the last hour", it lists the newest 1,000 from history (30 days by default) with
+    those not written yet from memory, one signal's page finds it in history, and an object's
+    transitions come from history. A group resolved while Opscope was stopped says so, with the
+    span in its tooltip. Without a store, everything is as in v1.6.
+  - **Last known good:** `LastKnownGood(uid, at)` works it out from stored versions, transitions
+    and gaps, so it's the same after a restart. The ledger checks every 30 seconds for workloads
+    whose newest version has been healthy five minutes, and pins the answer, letting the one
+    before go. `WorkloadOf` follows a pod to its ReplicaSet's Deployment, or its StatefulSet or
+    DaemonSet. `KeysChangedSince` lists which keys of a ConfigMap or Secret changed since a time,
+    without values or hashes.
+- **Changed from the plan:**
+  - **A workload's pods count.** On the scenario cluster, a Deployment with a bad image stayed
+    healthy: its old pods kept serving, and `rollout_stuck` only opens at the progress deadline
+    (ten minutes). Its new pod failed at once. Without the pods, the bad version became the last
+    known good after five minutes. A version is now healthy only while none of the workload's
+    pods or ReplicaSets (the changes with it as `owner`) is failing or degraded, from their own
+    transitions until they recover or are deleted. Signals are still raised on their own objects
+    (v1.6); this only reads them together.
+  - Time inside a gap is unknown, not healthy, for last known good.
+  - Finding which workloads use a ConfigMap or Secret needs the graph, so it comes with the History
+    tab in C6. C4 gives the keys changed since a time.
+  - A workload whose last known good didn't change is asked again only every five minutes, so its
+    failing pods don't cost a query every 30 seconds.
+- **On the scenario cluster** (kind, Kubernetes v1.35.0):
+  - **Broken:** `kubectl set image` to a tag that doesn't exist. The new pod's
+    `image_pull_failed` was stored, with its transition to failing.
+  - **Restarted:** Opscope was restarted while the pod still failed. One occurrence, opened at the
+    same time, its last seen moved on, no new transition, history back to the first start, and the
+    stop as a gap.
+  - **Rolled back:** `kubectl rollout undo`. The same row got its resolve time. After another
+    restart, the Resolved tab showed it from the store.
+  - **Last known good:** the first run, before pods counted, had pinned the bad version 2. Five
+    minutes after the rollback the current build pinned version 3 and let version 2 go.
+- **Checked:** `go test ./...` (the ledger and engine also with `-race`), `go vet` (also for
+  Linux), `gofmt`, the frontend's tests and build.

@@ -101,6 +101,12 @@ type ledgerCluster struct {
 	// stopped is set when the cluster's collector stopped while Opscope
 	// ran; the gap until it's back is recorded with that reason.
 	stopped bool
+	// health is each object's last health change, for pinning last known
+	// good versions (lkg.go); an object without one has been healthy
+	// since readyAt.
+	health  map[string]store.Transition
+	readyAt time.Time
+	pinned  time.Time // when last known good versions were last checked
 }
 
 // entry is what the ledger keeps in memory about one object: enough to
@@ -113,6 +119,11 @@ type entry struct {
 	rv      string
 	owner   string // the controlling owner's UID
 	deleted bool
+	seen    time.Time // when its newest version was seen
+	lkg     int       // the version pinned as its last known good; 0 for none, -1 not known yet
+	// lkgChecked is when its last known good was last worked out without
+	// a new answer: it's asked again only every recheckLKG.
+	lkgChecked time.Time
 	// last is the newest version, kept for a while after a change, when it
 	// may not have reached the store yet.
 	last   []byte
@@ -132,17 +143,26 @@ type pending struct {
 // NewLedger subscribes to the feed at once, so call it before collectors
 // start.
 func NewLedger(s store.Store, feed Feed, logger *slog.Logger) *Ledger {
+	// The last heartbeat is when Opscope last stopped. It's read now, before
+	// anything starts, so the Signal engine can ask for it (History).
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	prev, err := s.Heartbeat(ctx, time.Now())
+	if err != nil {
+		logger.Warn("couldn't read the store's heartbeat", "error", err)
+	}
 	return &Ledger{
-		store:    s,
-		writer:   store.NewWriter(s, writerQueue, logger),
-		feed:     feed,
-		sub:      feed.Subscribe(subscriptionBuffer),
-		logger:   logger,
-		now:      time.Now,
-		every:    time.Second,
-		settle:   settle,
-		clusters: map[string]*ledgerCluster{},
-		wake:     make(chan struct{}, 1),
+		stoppedFrom: prev,
+		store:       s,
+		writer:      store.NewWriter(s, writerQueue, logger),
+		feed:        feed,
+		sub:         feed.Subscribe(subscriptionBuffer),
+		logger:      logger,
+		now:         time.Now,
+		every:       time.Second,
+		settle:      settle,
+		clusters:    map[string]*ledgerCluster{},
+		wake:        make(chan struct{}, 1),
 	}
 }
 
@@ -172,12 +192,6 @@ func (l *Ledger) queue(fn func()) {
 func (l *Ledger) Run(ctx context.Context) {
 	defer l.sub.Close()
 	go l.writer.Run(ctx)
-
-	prev, err := l.store.Heartbeat(ctx, l.now())
-	if err != nil {
-		l.logger.Warn("couldn't read the store's heartbeat", "error", err)
-	}
-	l.stoppedFrom = prev
 
 	tick := time.NewTicker(l.every)
 	defer tick.Stop()
@@ -260,6 +274,10 @@ func (l *Ledger) tick(ctx context.Context, c *ledgerCluster) {
 	for resource, from := range c.lost {
 		l.reconcile(ctx, c, resource, from)
 	}
+	if now := l.now(); now.Sub(c.pinned) >= pinEvery {
+		l.pinLastKnownGood(ctx, c, now)
+		c.pinned = now
+	}
 	if now := l.now(); now.Sub(c.swept) > keepLast {
 		for _, e := range c.index {
 			if e.last != nil && now.Sub(e.lastAt) > keepLast {
@@ -314,8 +332,12 @@ func (l *Ledger) prepare(ctx context.Context, c *ledgerCluster) {
 
 	c.index = map[string]*entry{}
 	err = l.store.Latest(ctx, c.id, func(v store.Version) error {
+		lkg := -1
+		if v.Pinned {
+			lkg = v.Version
+		}
 		c.index[v.Resource.UID] = &entry{ref: v.Resource, version: v.Version, hash: hashOf(v.Object),
-			rv: v.ResourceVersion, owner: ownerUID(v.Object)}
+			rv: v.ResourceVersion, owner: ownerUID(v.Object), seen: v.Seen, lkg: lkg}
 		return nil
 	})
 	if err != nil {
@@ -324,6 +346,15 @@ func (l *Ledger) prepare(ctx context.Context, c *ledgerCluster) {
 	}
 	c.known = rec.Since.Before(now)
 	c.started, c.digests = map[string]containerStart{}, map[string]string{}
+	c.health = map[string]store.Transition{}
+	transitions, err := l.store.Transitions(ctx, store.TransitionQuery{Cluster: c.id, Limit: transitionsLimit})
+	if err != nil {
+		l.logger.Warn("couldn't load a cluster's health history", "cluster", c.id, "error", err)
+	}
+	for _, t := range transitions {
+		c.health[t.UID] = t // oldest first: the last one stays
+	}
+	c.readyAt = now
 	c.ready = true
 	from := now
 	if c.known {
@@ -384,6 +415,12 @@ func (l *Ledger) handle(ctx context.Context, ev bus.Event) {
 		l.record(c, v)
 	case bus.CollectorGap:
 		l.gap(v)
+	case bus.SignalRaised:
+		l.occurrence(v.Cluster, v.Signal, time.Time{}, time.Time{})
+	case bus.SignalResolved:
+		l.occurrence(v.Cluster, v.Signal, v.At, v.From)
+	case bus.HealthChanged:
+		l.transition(v)
 	}
 }
 
@@ -506,6 +543,7 @@ func (l *Ledger) keep(c *ledgerCluster, resource string, ref store.Ref, op strin
 	e.hash = hashOf(obj)
 	e.owner = ownerUID(obj)
 	e.last, e.lastAt = obj, seen
+	e.seen = seen
 	version := &store.Version{Cluster: c.id, Resource: ref, Version: e.version, ResourceVersion: rv, Seen: seen,
 		Deleted: deleted, Object: obj}
 	change := &store.Change{

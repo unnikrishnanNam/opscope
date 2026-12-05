@@ -25,7 +25,8 @@ const SEVERITIES = [
 ];
 
 // The Issues page: the Signal engine's open signals, worst first, a
-// workload's pods grouped; or the last hour's resolved ones. Filters live
+// workload's pods grouped; or resolved ones, from history (or the last
+// hour's, without a store: data.stored). Filters live
 // in the URL (issuesRequest.js), so links from the overview land filtered.
 export default function Issues({ page }) {
   const { cluster, reachable } = useOutletContext();
@@ -57,7 +58,7 @@ export default function Issues({ page }) {
         onChange={(tab) => set("tab", tab === "open" ? "" : tab)}
         tabs={[
           { value: "open", label: "Open", count: data?.open },
-          { value: "resolved", label: "Resolved in the last hour", count: data?.resolved },
+          { value: "resolved", label: data && !data.stored ? "Resolved in the last hour" : "Resolved", count: data?.resolved },
         ]}
       >
         <div className="issues-filters">
@@ -109,7 +110,7 @@ export default function Issues({ page }) {
         ) : !data ? (
           <Skeleton height={240} />
         ) : shown.length === 0 ? (
-          <Nothing tab={r.tab} namespace={r.namespace} filtering={filtering} partial={data.partial ?? []} />
+          <Nothing tab={r.tab} namespace={r.namespace} filtering={filtering} partial={data.partial ?? []} stored={data.stored} />
         ) : (
           <IssueList
             groups={shown}
@@ -139,8 +140,9 @@ function About({ data }) {
       ) : (
         data.historySince && (
           <p className="issues-since">
-            Watching since {clock(new Date(data.historySince))}. Issues are kept in memory, so they start again when
-            Opscope restarts.
+            {data.stored
+              ? `History since ${clock(new Date(data.historySince))}. Issues are kept with it, so they carry on when Opscope restarts.`
+              : `Watching since ${clock(new Date(data.historySince))}. Issues are kept in memory, so they start again when Opscope restarts.`}
           </p>
         )
       )}
@@ -156,7 +158,7 @@ function About({ data }) {
   );
 }
 
-function Nothing({ tab, namespace, filtering, partial }) {
+function Nothing({ tab, namespace, filtering, partial, stored }) {
   const where = namespace ? ` in ${namespace}` : "";
   // Without pods there's nothing to say "healthy" about: most problems show
   // on pods. A user allowed into only some namespaces is here when looking
@@ -179,7 +181,11 @@ function Nothing({ tab, namespace, filtering, partial }) {
     );
   }
   if (tab === "resolved") {
-    return <EmptyState title={`Nothing resolved in the last hour${where}`}>Issues that clear show here for an hour.</EmptyState>;
+    return stored ? (
+      <EmptyState title={`Nothing resolved${where}`}>Issues that clear show here for as long as history keeps them.</EmptyState>
+    ) : (
+      <EmptyState title={`Nothing resolved in the last hour${where}`}>Issues that clear show here for an hour.</EmptyState>
+    );
   }
   return (
     <EmptyState icon={SuccessIcon} title={`No open issues${where}`}>

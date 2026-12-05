@@ -141,7 +141,16 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
       </div>
       <div className="issue-meta">
         {resolved ? (
-          <span title={new Date(latest(g.signals)).toLocaleString()}>resolved {age(latest(g.signals))} ago</span>
+          whileStopped(g.signals) ? (
+            // It went away while Opscope wasn't running: somewhere in between.
+            <span
+              title={`Resolved between ${new Date(earliestFrom(g.signals)).toLocaleString()} and ${new Date(latest(g.signals)).toLocaleString()}`}
+            >
+              resolved while Opscope was stopped
+            </span>
+          ) : (
+            <span title={new Date(latest(g.signals)).toLocaleString()}>resolved {age(latest(g.signals))} ago</span>
+          )
         ) : (
           // Unknown when it was worked out on request, with no history.
           g.firstSeen && <span title={`Since ${new Date(g.firstSeen).toLocaleString()}`}>for {age(g.firstSeen)}</span>
@@ -155,6 +164,16 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
 // latest is when the last of a group's signals resolved.
 function latest(signals) {
   return signals.map((s) => s.resolved).sort().at(-1);
+}
+
+// whileStopped: every signal in the group went away while Opscope wasn't
+// running, so all that's known is a span (resolvedFrom to resolved).
+function whileStopped(signals) {
+  return signals.every((s) => s.resolvedFrom);
+}
+
+function earliestFrom(signals) {
+  return signals.map((s) => s.resolvedFrom).sort()[0];
 }
 
 // ObjectLink: "Deployment web", linked to its page when Opscope has one.

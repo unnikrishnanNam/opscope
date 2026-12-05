@@ -252,14 +252,22 @@ func (s *DB) Write(ctx context.Context, b store.Batch) error {
 		}
 	}
 	for _, o := range b.Occurrences {
+		var owner any
+		if o.Owner != nil {
+			b, _ := json.Marshal(o.Owner)
+			owner = string(b)
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO occurrences
-			(cluster, signal, opened, uid, resource, kind, namespace, name, type, severity, resolved, count, evidence)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(cluster, signal, opened, uid, resource, kind, namespace, name, type, severity, resolved, count, evidence,
+			 message, owner, last_seen, resolved_from)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (cluster, signal, opened) DO UPDATE SET
 				severity = excluded.severity, resolved = excluded.resolved,
-				count = excluded.count, evidence = excluded.evidence`,
+				count = excluded.count, evidence = excluded.evidence, message = excluded.message,
+				owner = excluded.owner, last_seen = excluded.last_seen, resolved_from = excluded.resolved_from`,
 			o.Cluster, o.Signal, ms(o.Opened), o.Resource.UID, o.Resource.Resource, o.Resource.Kind,
-			o.Resource.Namespace, o.Resource.Name, o.Type, o.Severity, msOrZero(o.Resolved), o.Count, nullJSON(o.Evidence)); err != nil {
+			o.Resource.Namespace, o.Resource.Name, o.Type, o.Severity, msOrZero(o.Resolved), o.Count, nullJSON(o.Evidence),
+			o.Message, owner, msOrZero(o.LastSeen), msOrZero(o.ResolvedFrom)); err != nil {
 			return err
 		}
 	}
@@ -674,7 +682,8 @@ func (s *DB) Occurrences(ctx context.Context, q store.OccurrenceQuery) ([]store.
 		args = append(args, ms(q.Since))
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT cluster, signal, opened, uid, resource, kind, namespace, name, type,
-		severity, resolved, count, evidence FROM occurrences WHERE `+where+` ORDER BY opened DESC, signal LIMIT ?`,
+		severity, resolved, count, evidence, message, owner, last_seen, resolved_from FROM occurrences WHERE `+where+
+		` ORDER BY opened DESC, signal LIMIT ?`,
 		append(args, plainLimit(q.Limit))...)
 	if err != nil {
 		return nil, err
@@ -683,15 +692,28 @@ func (s *DB) Occurrences(ctx context.Context, q store.OccurrenceQuery) ([]store.
 	out := []store.Occurrence{}
 	for rows.Next() {
 		var o store.Occurrence
-		var opened, resolved int64
-		var evidence sql.NullString
+		var opened, resolved, lastSeen, resolvedFrom int64
+		var evidence, owner sql.NullString
 		if err := rows.Scan(&o.Cluster, &o.Signal, &opened, &o.Resource.UID, &o.Resource.Resource, &o.Resource.Kind,
-			&o.Resource.Namespace, &o.Resource.Name, &o.Type, &o.Severity, &resolved, &o.Count, &evidence); err != nil {
+			&o.Resource.Namespace, &o.Resource.Name, &o.Type, &o.Severity, &resolved, &o.Count, &evidence,
+			&o.Message, &owner, &lastSeen, &resolvedFrom); err != nil {
 			return nil, err
 		}
 		o.Opened = fromMs(opened)
 		if resolved != 0 {
 			o.Resolved = fromMs(resolved)
+		}
+		if lastSeen != 0 {
+			o.LastSeen = fromMs(lastSeen)
+		}
+		if resolvedFrom != 0 {
+			o.ResolvedFrom = fromMs(resolvedFrom)
+		}
+		if owner.Valid {
+			var ref store.Ref
+			if json.Unmarshal([]byte(owner.String), &ref) == nil {
+				o.Owner = &ref
+			}
 		}
 		if evidence.Valid {
 			o.Evidence = json.RawMessage(evidence.String)

@@ -11,6 +11,7 @@
 package bus
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -72,8 +73,7 @@ type CollectorGap struct {
 }
 
 // SignalRaised says the Signal engine opened a signal: a problem with one
-// object (see internal/signals). It names the signal; read the engine for
-// the rest.
+// object (see internal/signals).
 type SignalRaised struct {
 	Cluster   string
 	ID        string
@@ -82,6 +82,9 @@ type SignalRaised struct {
 	Type      string // from the vocabulary, e.g. "crash_loop"
 	Severity  string
 	At        time.Time
+	// Signal is the signal as the engine has it, as JSON (signals.Signal):
+	// what the ledger keeps of the occurrence.
+	Signal json.RawMessage
 }
 
 // SignalResolved says a signal's condition stayed away long enough for it
@@ -93,6 +96,10 @@ type SignalResolved struct {
 	Namespace string
 	Type      string
 	At        time.Time
+	// From is set when it went away while Opscope wasn't running: it
+	// resolved somewhere between From and At.
+	From   time.Time
+	Signal json.RawMessage // as in SignalRaised, resolved
 }
 
 // HealthChanged says an object's health changed: healthy, degraded or
@@ -103,6 +110,7 @@ type HealthChanged struct {
 	Namespace string
 	From, To  string
 	At        time.Time
+	Signals   []string // the IDs of the open signals behind To
 }
 
 func (ObjectChanged) isEvent()  {}

@@ -128,9 +128,40 @@ func main() {
 	// before the first collector starts.
 	graphs := graph.NewEngine(collectors, logger)
 	go graphs.Run(ctx)
+	// The Change log: every change the collectors see, kept in the history
+	// store. It subscribes before the first collector starts, and finishes
+	// writing before the store is closed. The Signal engine reads its
+	// history back from it.
+	var ledger *changes.Ledger
+	ledgerDone := make(chan struct{})
+	switch {
+	case history != nil && live:
+		ledger = changes.NewLedger(history, collectors, logger)
+		ledger.Follow(manager)
+		go func() {
+			ledger.Run(ctx)
+			close(ledgerDone)
+		}()
+	case history != nil:
+		// Nothing is recorded with live data off, but a cluster removed in
+		// the UI still takes its earlier history with it.
+		manager.Watch(func(*clusters.Cluster) {}, func(id string) {
+			go func() {
+				if err := history.DeleteCluster(context.WithoutCancel(ctx), id); err != nil {
+					logger.Warn("couldn't delete a removed cluster's history", "cluster", id, "error", err)
+				}
+			}()
+		})
+		close(ledgerDone)
+	default:
+		close(ledgerDone)
+	}
 	// The Signal engine follows them too, and the graph reads each node's
 	// health from it.
 	issues := signals.NewEngine(collectors, signals.Default, logger)
+	if ledger != nil {
+		issues.SetHistory(ledger.History())
+	}
 	if cfg.VolumeUsage {
 		// volume_nearly_full, from the same kubelet numbers the pages show.
 		volumes := metrics.NewVolumes()
@@ -172,32 +203,6 @@ func main() {
 		}
 		return &graph.Health{State: h.State, Since: h.Since, Signals: h.Signals}
 	})
-	// The Change log: every change the collectors see, kept in the history
-	// store. It subscribes before the first collector starts, and finishes
-	// writing before the store is closed.
-	ledgerDone := make(chan struct{})
-	switch {
-	case history != nil && live:
-		ledger := changes.NewLedger(history, collectors, logger)
-		ledger.Follow(manager)
-		go func() {
-			ledger.Run(ctx)
-			close(ledgerDone)
-		}()
-	case history != nil:
-		// Nothing is recorded with live data off, but a cluster removed in
-		// the UI still takes its earlier history with it.
-		manager.Watch(func(*clusters.Cluster) {}, func(id string) {
-			go func() {
-				if err := history.DeleteCluster(context.WithoutCancel(ctx), id); err != nil {
-					logger.Warn("couldn't delete a removed cluster's history", "cluster", id, "error", err)
-				}
-			}()
-		})
-		close(ledgerDone)
-	default:
-		close(ledgerDone)
-	}
 	collectors.Follow(manager)
 
 	// 1. Clusters from the environment. A broken setting here is a mistake

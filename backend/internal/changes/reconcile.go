@@ -153,7 +153,7 @@ func (l *Ledger) keepVersion(c *ledgerCluster, ref store.Ref, rv string, seen ti
 		c.index[ref.UID] = e
 	}
 	e.version++
-	e.ref, e.rv, e.hash, e.owner, e.deleted = ref, rv, hashOf(raw), ownerUID(raw), false
+	e.ref, e.rv, e.hash, e.owner, e.deleted, e.seen = ref, rv, hashOf(raw), ownerUID(raw), false, seen
 	c.pending = append(c.pending, pending{version: &store.Version{Cluster: c.id, Resource: ref, Version: e.version,
 		ResourceVersion: rv, Seen: seen, Object: raw}, at: seen})
 }
