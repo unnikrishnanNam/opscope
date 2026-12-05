@@ -52,10 +52,37 @@ or "turned off" from an error:
 ### `GET /api/health`
 
 ```json
-{ "status": "ok", "version": "v1.6.0" }
+{
+  "status": "ok",
+  "version": "v1.7.0",
+  "store": {
+    "backend": "embedded",
+    "state": "ok",
+    "path": "/data/opscope.db",
+    "schema": 1,
+    "size": 4194304,
+    "filesystem": 1063256064,
+    "since": "2026-12-05T10:00:00Z",
+    "persistence": "volume",
+    "retained": { "byAge": 0, "bySize": 0 }
+  }
+}
 ```
 
 Used by the Kubernetes liveness and readiness probes. It doesn't contact any cluster.
+
+`store` is the history store (see [Configuration](deployment.md#configuration)):
+
+- `state`: `ok`; `off` (`OPSCOPE_STORE=off`); or `unavailable`, with `reason` saying why (the data
+  folder can't be written, or the database was written by a newer version of Opscope, which is
+  left as it is). Opscope stays healthy either way: it runs without history.
+- `size` and `filesystem`: the database's size and its filesystem's, in bytes.
+- `since`: when the database was made. History goes back no further.
+- `persistence`: whether the data folder outlives the pod or container: `volume` (a
+  PersistentVolumeClaim or a Docker volume), `empty_dir` (lost when the pod is replaced),
+  `container` (lost with the container), or `unknown`.
+- `retained.bySize`: how many of the oldest rows the last retention run deleted to stay under the
+  size cap.
 
 ## Clusters
 

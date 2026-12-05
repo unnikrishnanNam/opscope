@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-05):** in progress: C0 reviewed, C1 (the store) next.
+**Status (2026-12-05):** in progress: C1 (the store) done; C2 (diffs, actors and tags) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -440,15 +440,16 @@ Goal: this record is reviewed before the work starts.
 
 Goal: a tested store in `/data`, with nothing writing to it yet.
 
-- [ ] `internal/store`: the interface, models and policy; `store/sqlite` with embedded migrations,
+- [x] `internal/store`: the interface, models and policy; `store/sqlite` with embedded migrations,
       WAL, the capped page cache and the batched writer
-- [ ] `storetest`: the conformance suite (ordering, range queries, cursors, retention, a newer
-      schema refused, a full disk)
-- [ ] `OPSCOPE_STORE`; `/data` not writable and `off` both start without history and say so;
+- [~] `storetest`: the conformance suite (ordering, range queries, cursors, retention, ~~a newer
+      schema refused, a full disk~~); a newer schema and a size cap are tested, not a full disk
+      (see notes)
+- [x] `OPSCOPE_STORE`; `/data` not writable and `off` both start without history and say so;
       `/api/health` reports the store
-- [ ] The dependency's reason in `CONTRIBUTING.md`'s principles section, next to the client
+- [x] The dependency's reason in `CONTRIBUTING.md`'s principles section, next to the client
       libraries
-- [ ] Measured: binary and image size, the store's memory with an empty and a 100 MB database;
+- [x] Measured: binary and image size, the store's memory with an empty and a 100 MB database;
       changes per hour on multipass (read-only), as the storage design asked
 
 ## Phase C2: Diffs, actors and tags
@@ -590,3 +591,81 @@ Goal: v1.7.0 is ready to tag.
   `scheduling`, `storage`, `routing`, `restart` and `lifecycle` (see Decisions).
 - Reviewed on 2026-12-05: the seven open questions were answered as proposed and moved into
   Decisions. Dependabot's #21 has since been replaced by #26.
+
+### C1: Store (2026-12-05)
+
+- **What was built.** `internal/store`: the `Store` interface and its row types, the batched
+  `Writer` (one transaction a second or per 500 rows, never blocking: `Add` says when its queue is
+  full, so the ledger can record a gap), and `Persistence` and `FilesystemSize` for the status.
+  `store/sqlite`: the embedded backend, with migration `001_ledger.sql` (the tables in the Design
+  section) embedded in the binary. `store/storetest`: the conformance suite, 19 tests that any
+  backend runs. `backend/store.go`: opening the store from `OPSCOPE_STORE`, the retention settings,
+  and its upkeep: a heartbeat every minute and retention every hour, the first a minute after
+  startup. Nothing writes changes yet; the ledger comes in C3.
+- **`/api/health` has a `store` section** (backend, state, reason, path, schema, size, filesystem
+  size, since when, persistence, the last deletions by size), documented in `docs/api.md`. The new
+  settings are in the configuration table in `docs/deployment.md`; the rest of the deployment docs
+  wait for C7.
+- **Changed from the plan:**
+  - "Persistent or not" became `persistence`, read from `/proc/self/mountinfo`: `empty_dir` (an
+    `emptyDir`'s source path has `kubernetes.io~empty-dir` in it), `volume`, `container` (no mount
+    of its own) or `unknown` (not Linux). Opscope logs a warning at startup for `empty_dir` and
+    `container`. The image declares `VOLUME /data`, so even `docker run` without `-v` gets an
+    anonymous volume and reports `volume`: it survives a restart, and goes when the container is
+    removed. From inside the container the two kinds of volume look the same.
+  - The page cache is two connections of 4 MiB each, not one cache of 8 MiB: SQLite keeps one per
+    connection.
+  - Retention by size counts the pages in use, not the file's size, since deleted rows leave free
+    pages until the incremental vacuum returns them. It deletes the oldest 100 rows at a time and
+    checks again, so it takes no more than it must: a batch of 1,000 removed every change of a
+    small test database in one step.
+  - Retention never removes the newest version of an object that still exists, however old it is:
+    it's what the ledger compares a fresh list with after a restart. A deleted object's last
+    version goes only after its older versions, so none of them is ever left looking like the
+    newest version of a live object.
+  - A database from a newer Opscope is checked through a read-only connection first. Opening it for
+    writing changed two header bytes (SQLite's change counter) even with nothing written; the test
+    that the file is left exactly as it was found this.
+  - A read-only data folder says "can't write to /data, so no history is kept" rather than SQLite's
+    "unable to open database file (14)". An unknown `OPSCOPE_STORE` stops Opscope with an error,
+    like a broken `OPSCOPE_KUBECONFIG`; a store that can't be opened doesn't, and Opscope runs
+    without history.
+  - The conformance suite doesn't fill a disk: that can't be done portably in a test. The size cap
+    is tested instead (it keeps the store from filling its volume), and so is the writer counting
+    writes that fail. A newer schema is a SQLite test, since how a schema is stored is the
+    backend's business.
+  - `modernc.org/sqlite` v1.63.0 raised `golang.org/x/sys` from v0.47.0 to v0.49.0.
+- **Found and fixed: compressing versions used hundreds of megabytes.** Each version was compressed
+  with a new `gzip.Writer`, which allocates about 800 KB of state. Writing a 100 MB database
+  allocated about 18 GB in all and left the process at 415 MiB resident, more than the 256 MiB
+  limit. Writers and readers now come from a `sync.Pool`: 31 MiB, and writes twice as fast.
+- **Measured** (`TestStoreMemory`, run with `OPSCOPE_STORE_MEMORY_MB=100`, on this Mac):
+
+  | Stage                                                 | Resident memory |
+  | ----------------------------------------------------- | --------------- |
+  | Before opening                                        | 8 MiB           |
+  | An empty database open                                | 11 MiB          |
+  | After writing 100 MiB (76,000 changes and versions)   | 31 MiB          |
+  | After 150 page queries and a full `Latest`            | 31 MiB          |
+
+  So the store costs about 20 MiB at 100 MB of history, most of it the two page caches. Writes ran
+  at 15,500 rows a second; a page of changes filtered by namespace and tag took about 11 ms;
+  `Latest` over 5,000 objects took 139 ms. The stripped `linux/arm64` binary went from 34.2 MB to
+  38.2 MB (+4.0 MB, 12%), and the image from 51.3 MB to 57 MB.
+- **Changes per hour on multipass** (read-only, 30 minutes): a watcher over every kind the cache
+  keeps, with the planned noise rules (status, `managedFields`, `resourceVersion` and the like
+  dropped; ConfigMap and Secret data hashed in memory and never written). The first list was 308
+  objects in the recorded kinds, 180 KiB compressed. After it came **120 recorded changes an hour**
+  (24 created, 72 updated, 24 deleted), every one a CronJob's Job or its Pod, 12 of each an hour.
+  The Job updates were its deletion (timestamp, grace period, finalizers); the Pod updates were
+  scheduling (`spec.nodeName`), annotations and deletion. Of the 120 Pod updates an hour the API
+  sent, half were status only and dropped. Node updates (34 an hour) were all status, so none
+  recorded. Events (72 created an hour) aren't recorded. Nothing changed an image digest, and
+  containers started 12 times an hour, the Jobs' Pods.
+  Compressed versions came to 109 KiB an hour: 25 KiB of Jobs, kept 14 days (about 8 MiB), and
+  83 KiB of Pods, kept 3 days (about 6 MiB). With the change rows and indexes a quiet cluster like
+  this one settles at about 20 MiB at the default retention. C3 measures a busy one.
+- **Checked:** `go test ./...`, `go vet`, `gofmt` and the frontend's tests pass. Opscope ran against
+  multipass with the store in a scratch folder, and `/api/health` reported it. In the image: with a
+  named volume (`volume`), without `-v` (`volume`, anonymous), and with the volume mounted read-only
+  (`unavailable`, with the reason, and Opscope still serving).

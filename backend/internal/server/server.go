@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"opscope/internal/clusters"
 	"opscope/internal/collector"
 	"opscope/internal/metrics"
+	"opscope/internal/store"
 )
 
 // Config holds the settings the server needs.
@@ -21,6 +23,9 @@ type Config struct {
 	// VolumeUsage turns on reading volume usage from the nodes' kubelets
 	// (OPSCOPE_VOLUME_USAGE). Off, Opscope never calls the node proxy.
 	VolumeUsage bool
+	// Store reports the history store's status for /api/health; nil reports
+	// none.
+	Store func(context.Context) store.Status
 }
 
 // New returns an http.Handler with every route registered.
@@ -29,7 +34,7 @@ func New(cfg Config, manager *clusters.Manager, live *collector.Set, graphs grap
 
 	// API routes. Go 1.22+ lets us put the HTTP method and {placeholders}
 	// in the pattern; handlers read placeholders with r.PathValue("id").
-	mux.HandleFunc("GET /api/health", healthHandler(cfg.Version))
+	mux.HandleFunc("GET /api/health", healthHandler(cfg.Version, cfg.Store))
 
 	mux.HandleFunc("GET /api/clusters", listClusters(manager))
 	mux.HandleFunc("POST /api/clusters", addCluster(manager))

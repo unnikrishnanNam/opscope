@@ -26,8 +26,12 @@ issue first.
   reached through a port-forward in a cluster. Secret values are fetched one key at a time and never
   cached; logs are never cached.
 - **Few dependencies.** The Go standard library and the Kubernetes client libraries on the
-  backend; React, React Router and two bundled fonts on the frontend, with plain CSS. A new runtime
-  dependency needs a clear reason.
+  backend, plus [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite) for the history store;
+  React, React Router and two bundled fonts on the frontend, with plain CSS. A new runtime
+  dependency needs a clear reason. SQLite's is in
+  [the change log's design record](docs/design/change-log.md#the-store): the history's queries
+  are relational, the same SQL serves the Postgres backend later, and the pure-Go driver keeps the
+  image a static binary.
 - **One image.** The Go server serves both the API (`/api/*`) and the built web UI.
 - **No built-in cluster.** Clusters come from the environment, the pod's service account, or the UI.
   Opscope never reads `~/.kube/config` on its own.
@@ -119,6 +123,7 @@ only in development and is left out of production builds.
 ```
 backend/                  Go server
   main.go                 entry point: reads env vars, loads clusters, serves, shuts down cleanly
+  store.go                opens the history store and keeps it (heartbeat, retention)
   internal/clusters/      known clusters (environment, in-cluster, added in the UI), clients for each
   internal/collector/     one collector per cluster: watches every kind into an in-memory cache,
                           which pages read through a Source; falls back to polling or direct reads
@@ -137,6 +142,9 @@ backend/                  Go server
                           and logs/, which matches a few lines of failing containers' logs
   internal/metrics/       live usage from metrics-server and the in-memory history; volumes.go reads
                           volume usage from the kubelets
+  internal/store/         the history store's interface and models, the batched writer and
+                          retention; sqlite/ is the embedded backend with its migrations, and
+                          storetest/ the conformance suite every backend runs
   internal/server/        HTTP routes, middleware, static file serving
 frontend/                 React app (Vite, plain JavaScript)
   src/api.js              fetch helper and the useApi hook

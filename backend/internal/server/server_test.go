@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,7 @@ import (
 	"opscope/internal/graph"
 	"opscope/internal/metrics"
 	"opscope/internal/signals"
+	"opscope/internal/store"
 )
 
 // newTestServer builds the server with a temporary static folder that
@@ -50,6 +53,30 @@ func TestHealth(t *testing.T) {
 	want := `{"status":"ok","version":"test"}`
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Fatalf("body = %s, want %s", got, want)
+	}
+}
+
+func TestHealthReportsTheStore(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	live := collector.NewSet(t.Context(), false, bus.New(), logger)
+	cfg := Config{Version: "test", StaticDir: dir, Store: func(context.Context) store.Status {
+		return store.Status{Backend: "embedded", State: store.StateUnavailable, Reason: "can't open the history"}
+	}}
+	h := New(cfg, clusters.NewManager(t.TempDir()), live, graph.NewEngine(live, logger), signals.NewEngine(live, signals.Default, logger), metrics.NewHistory(), logger)
+	rec := get(h, "/api/health")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: a store that can't be opened doesn't make Opscope unhealthy", rec.Code)
+	}
+	var body struct {
+		Status string       `json:"status"`
+		Store  store.Status `json:"store"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "ok" || body.Store.State != store.StateUnavailable || body.Store.Reason == "" {
+		t.Errorf("body: %s", rec.Body.String())
 	}
 }
 

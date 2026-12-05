@@ -378,7 +378,10 @@ Opscope is configured with environment variables:
 | `OPSCOPE_VOLUME_USAGE` | (off)              | `true`: show how full volumes are (see [Volume usage](#volume-usage)) |
 | `OPSCOPE_LIVE`         | (on)               | `false`: keep no live copy; pages ask the cluster each time (see [Turning live data off](#turning-live-data-off)) |
 | `OPSCOPE_LOG_SIGNALS`  | (on)               | `false`: never read failing containers' logs for the Issues feed (see [Log signals](#log-signals)) |
-| `DATA_DIR`             | `../data`          | Where clusters added in the UI are saved (`/data` in the image)   |
+| `OPSCOPE_STORE`        | `embedded`         | `off`: keep no history (no Change log), as before v1.7           |
+| `OPSCOPE_HISTORY_DAYS` | `14`               | How many days of changes to keep                                  |
+| `OPSCOPE_HISTORY_MAX_BYTES` | (80% of the volume) | A size cap for the history, such as `2Gi`; the oldest goes first |
+| `DATA_DIR`             | `../data`          | Where clusters added in the UI and the history are saved (`/data` in the image) |
 | `STATIC_DIR`           | `../frontend/dist` | Folder with the built web UI (`/app/web` in the image)            |
 
 Opscope never reads `~/.kube/config` or `KUBECONFIG` on its own, so a cluster is never picked up by

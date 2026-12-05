@@ -29,6 +29,7 @@ import (
 	"opscope/internal/server"
 	"opscope/internal/signals"
 	"opscope/internal/signals/logs"
+	"opscope/internal/store"
 )
 
 // version is overwritten at build time with:
@@ -63,9 +64,21 @@ func main() {
 	// The Signal engine reads a few lines of failing containers' logs;
 	// OPSCOPE_LOG_SIGNALS=false turns that off.
 	logSignals := os.Getenv("OPSCOPE_LOG_SIGNALS") != "false"
+	// History (the Change log) is kept in DATA_DIR; OPSCOPE_STORE=off keeps
+	// none, as before v1.7.
+	storeMode := getEnv("OPSCOPE_STORE", "embedded")
+	if storeMode != "embedded" && storeMode != "off" {
+		logger.Error("bad history setting", "error", fmt.Sprintf("OPSCOPE_STORE=%q: want embedded or off", storeMode))
+		os.Exit(1)
+	}
+	retention, err := retentionPolicy(os.Getenv("OPSCOPE_HISTORY_DAYS"), os.Getenv("OPSCOPE_HISTORY_MAX_BYTES"))
+	if err != nil {
+		logger.Error("bad history setting", "error", err)
+		os.Exit(1)
+	}
 
 	logger.Info("starting opscope", "addr", addr, "version", version, "static_dir", cfg.StaticDir, "data_dir", dataDir,
-		"volume_usage", cfg.VolumeUsage, "live", live, "log_signals", logSignals)
+		"volume_usage", cfg.VolumeUsage, "live", live, "log_signals", logSignals, "store", storeMode)
 
 	// ctx is cancelled when the process gets SIGTERM (what Kubernetes and
 	// `docker stop` send) or SIGINT (Ctrl+C in a terminal).
@@ -73,6 +86,30 @@ func main() {
 	defer stop()
 
 	manager := clusters.NewManager(dataDir)
+
+	// The history store. Opscope starts without one if it can't be opened,
+	// and /api/health and the pages that need it say why.
+	history, storeStatus := openStore(ctx, storeMode, dataDir)
+	if history != nil {
+		defer history.Close()
+		go keepStore(ctx, history, retention, logger)
+		logger.Info("history store ready", "path", storeStatus.Path, "persistence", storeStatus.Persistence,
+			"keep_days", int(retention.Changes/(24*time.Hour)))
+		if storeStatus.Persistence == "empty_dir" || storeStatus.Persistence == "container" {
+			logger.Warn("history is lost when the pod or container is replaced; mount a volume at the data folder to keep it",
+				"data_dir", dataDir, "persistence", storeStatus.Persistence)
+		}
+	} else if storeStatus.State == store.StateUnavailable {
+		logger.Warn("starting without history", "reason", storeStatus.Reason)
+	} else {
+		logger.Info("history is off", "reason", storeStatus.Reason)
+	}
+	cfg.Store = func(ctx context.Context) store.Status {
+		if history == nil {
+			return storeStatus
+		}
+		return history.Status(ctx)
+	}
 
 	// One collector per cluster, started as each cluster is loaded below or
 	// added in the UI, and stopped when it's removed or ctx is cancelled.
@@ -157,12 +194,12 @@ func main() {
 
 	// Sample CPU and memory usage in the background, for the sparklines.
 	// It stops when ctx is cancelled.
-	history := metrics.NewHistory()
-	go history.Collect(ctx, manager, collectors.Source, logger)
+	usage := metrics.NewHistory()
+	go usage.Collect(ctx, manager, collectors.Source, logger)
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           server.New(cfg, manager, collectors, graphs, issues, history, logger),
+		Handler:           server.New(cfg, manager, collectors, graphs, issues, usage, logger),
 		ReadHeaderTimeout: 10 * time.Second, // don't let a slow client hold a connection open forever
 	}
 
