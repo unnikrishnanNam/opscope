@@ -305,7 +305,22 @@ type timelineBucket struct {
 	Automation int       `json:"automation"`
 	Controller int       `json:"controller"`
 	Unknown    int       `json:"unknown"`
+	// Top is up to topPerBucket of its changes, for the chart's hover card:
+	// people's and tools' first, then the newest. Empty when the stretch
+	// is older than the newest maxTop changes of the range.
+	Top []store.Change `json:"top,omitempty"`
 }
+
+// The changes a timeline answer names: so many a bucket, from the newest
+// so many of the range.
+const (
+	topPerBucket = 3
+	maxTop       = 1000
+)
+
+// topRank orders a bucket's changes for its hover card: why something
+// happened (a person, a tool) before a controller following it.
+var topRank = map[string]int{"person": 0, "automation": 1, "unknown": 2, "controller": 3}
 
 type timelineIssue struct {
 	Signal   string    `json:"signal"`
@@ -380,17 +395,20 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 		out.From, out.To = out.From.UTC().Truncate(time.Millisecond), out.To.UTC().Truncate(time.Millisecond)
 		step := timelineStep(out.To.Sub(out.From))
 		out.Step = int64(step / time.Second)
-		cq.Since, cq.Until = out.From, out.To
+		// Buckets start on a round time (14:30, not 14:31:07), so a stretch
+		// reads as what it is; the first one reaches back to its start.
+		start := out.From.Truncate(step)
+		cq.Since, cq.Until = start, out.To
 		counts, err := cfg.History.CountChanges(ctx, cq, step)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
 			return
 		}
-		for t := out.From; t.Before(out.To); t = t.Add(step) {
+		for t := start; t.Before(out.To); t = t.Add(step) {
 			out.Buckets = append(out.Buckets, timelineBucket{From: t})
 		}
 		for _, c := range counts {
-			i := int(c.From.Sub(out.From) / step)
+			i := int(c.From.Sub(start) / step)
 			if i < 0 || i >= len(out.Buckets) {
 				continue
 			}
@@ -407,13 +425,52 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 			}
 			out.Total += c.N
 		}
-		occ, err := cfg.History.Occurrences(ctx, store.OccurrenceQuery{Cluster: cluster.ID, Since: out.From, Limit: 1000})
+		if out.Total > 0 {
+			q := cq
+			q.Limit = maxTop
+			page, err := cfg.History.Changes(ctx, q)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
+				return
+			}
+			// Newest first, so a stable sort by class keeps each class newest first.
+			slices.SortStableFunc(page.Items, func(a, b store.Change) int { return topRank[a.Actor.Class] - topRank[b.Actor.Class] })
+			for _, c := range page.Items {
+				i := int(c.Seen.Sub(start) / step)
+				if i < 0 || i >= len(out.Buckets) || len(out.Buckets[i].Top) >= topPerBucket {
+					continue
+				}
+				c.Diff = nil
+				out.Buckets[i].Top = append(out.Buckets[i].Top, c)
+			}
+			if page.Next != "" {
+				// The oldest buckets may have changes this page didn't reach:
+				// name none there rather than the wrong ones.
+				oldest := page.Items[0].Seen
+				for _, c := range page.Items {
+					if c.Seen.Before(oldest) {
+						oldest = c.Seen
+					}
+				}
+				for i := range out.Buckets {
+					if out.Buckets[i].From.Add(step).After(oldest) {
+						break
+					}
+					out.Buckets[i].Top = nil
+				}
+				// The bucket the page ends in is partly read too.
+				if i := int(oldest.Sub(start) / step); i >= 0 && i < len(out.Buckets) {
+					out.Buckets[i].Top = nil
+				}
+			}
+		}
+		occ, err := cfg.History.Occurrences(ctx, store.OccurrenceQuery{Cluster: cluster.ID, Since: start, Limit: 1000})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
 			return
 		}
 		for _, o := range occ {
-			if o.Opened.Before(out.From) || o.Opened.After(out.To) || o.Severity == "info" {
+			if o.Opened.Before(start) || o.Opened.After(out.To) || o.Severity == "info" {
 				continue
 			}
 			if cq.Namespace != "" && o.Resource.Namespace != cq.Namespace {
@@ -422,7 +479,7 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 			out.Issues = append(out.Issues, timelineIssue{Signal: o.Signal, Type: o.Type, Severity: o.Severity,
 				Opened: o.Opened, Resolved: o.Resolved, Resource: o.Resource, Message: o.Message})
 		}
-		if gaps, err := cfg.History.Gaps(ctx, cluster.ID, out.From, out.To); err == nil {
+		if gaps, err := cfg.History.Gaps(ctx, cluster.ID, start, out.To); err == nil {
 			out.Gaps = gaps
 		}
 		writeJSON(w, http.StatusOK, out)

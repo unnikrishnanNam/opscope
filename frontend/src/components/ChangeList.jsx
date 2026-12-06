@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { age } from "../format.js";
-import { actorClassLabel, actorLabel, actorName, causedSummary, changeDetail, changeVerb, passiveVerb, withGaps } from "../pages/changesRequest.js";
+import { actorClassLabel, actorLabel, actorName, causedSummary, changeDetail, changeVerb, passiveVerb, timeEnds, withGaps } from "../pages/changesRequest.js";
 import { historyLink } from "../pages/historyRequest.js";
 import { issuesLink } from "../pages/issuesRequest.js";
 import { allPages, detailPath } from "../sections.js";
@@ -143,7 +143,7 @@ function When({ row }) {
     const to = new Date(row.between.to);
     return (
       <span className="change-when" title={`Made while Opscope wasn't watching, between ${from.toLocaleString()} and ${to.toLocaleString()}`}>
-        between {shortTime(from)} and {shortTime(to)}
+        between {timeEnds(from, to).join(" and ")}
       </span>
     );
   }
@@ -363,12 +363,13 @@ function ChildList({ rows, more, clusterId, search, showNamespace }) {
 function GapLine({ gap }) {
   const from = new Date(gap.from);
   const to = new Date(gap.to);
-  const span = `${shortTime(from)} to ${shortTime(to)}`;
+  const [a, b] = timeEnds(from, to);
+  const span = `${a} to ${b}`;
   const text = {
     opscope_stopped: `Opscope wasn't running from ${span}. Changes made then are shown once, when it started again.`,
     stopped: `Opscope stopped watching this cluster from ${span}. Changes made then are shown once, when it started again.`,
     unreachable: `The cluster couldn't be reached from ${span}. Changes made then are shown once, when it answered again.`,
-    cluster_replaced: `This cluster's name now points at a different cluster: the history from before ${shortTime(to)} was removed.`,
+    cluster_replaced: `This cluster's name now points at a different cluster: the history from before ${timeEnds(to, to)[0]} was removed.`,
   }[gap.reason] ?? `Opscope may have missed changes${gap.resource ? ` to ${kindName(gap.resource)}` : ""} from ${span}. Each object's changes then are shown as one.`;
   return (
     <li className="change-gap" title={`${from.toLocaleString()} to ${to.toLocaleString()}`}>
@@ -383,12 +384,6 @@ function kindName(resource) {
   return allPages.find((p) => p.resource === resource)?.label ?? resource;
 }
 
-// shortTime: "14:03" today, "5 Dec 14:03" otherwise.
-function shortTime(d) {
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (d.toDateString() === new Date().toDateString()) return time;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
-}
 
 // ObjectLink: "Pod shop/web-1", linked to its page when Opscope has one
 // and the object isn't gone.

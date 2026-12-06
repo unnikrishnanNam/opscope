@@ -27,6 +27,7 @@ func TestManagerClass(t *testing.T) {
 		"kube-scheduler":                ClassController,
 		"cert-manager-controller":       ClassController,
 		"prometheus-operator":           ClassController,
+		"operator":                      ClassController, // Calico's
 		"Mozilla":                       ClassUnknown,
 		"my-script":                     ClassUnknown,
 	} {

@@ -9,6 +9,8 @@ import {
   changesPath,
   changesRequest,
   merged,
+  stretchSummary,
+  timeEnds,
   passiveVerb,
   timelinePath,
   withChangesFilter,
@@ -125,5 +127,29 @@ describe("a row's sentence", () => {
       causedSummary([c("Pod", "deleted"), c("ReplicaSet", "created"), c("Pod", "created"), c("Pod", "created"), c("Pod", "updated"), c("Pod", "effective")]),
     ).toBe("1 ReplicaSet created, 2 Pods created, 1 Pod changed, 1 Pod deleted");
     expect(causedSummary([])).toBe("");
+  });
+
+  test("a stretch of the chart in words", () => {
+    expect(stretchSummary({ person: 0, automation: 0, controller: 0, unknown: 0 })).toBe("no changes");
+    expect(stretchSummary({ person: 0, automation: 0, controller: 0, unknown: 0, gap: {}, gapWhole: true })).toBe("Opscope wasn't watching");
+    expect(stretchSummary({ person: 0, automation: 0, controller: 0, unknown: 0, gap: {} })).toBe(
+      "no changes; Opscope wasn't watching for part of it",
+    );
+    expect(stretchSummary({ person: 1, automation: 0, controller: 2, unknown: 0, issues: [{}] })).toBe(
+      "3 changes (1 by people, 2 by controllers); 1 issue opened",
+    );
+    expect(stretchSummary({ person: 0, automation: 1, controller: 0, unknown: 0, gap: {}, issues: [] })).toBe(
+      "1 change (1 by automation); Opscope wasn't watching for part of it",
+    );
+  });
+
+  test("a span's ends never read the same", () => {
+    const now = new Date(2026, 11, 6, 18, 0);
+    const [a, b] = timeEnds(new Date(2026, 11, 6, 17, 39, 2), new Date(2026, 11, 6, 17, 39, 41), now);
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/17.39.02/);
+    const [c, d] = timeEnds(new Date(2026, 11, 6, 17, 2), new Date(2026, 11, 6, 17, 39, 41), now);
+    expect([c, d]).toEqual([expect.stringMatching(/^17.02$/), expect.stringMatching(/^17.39$/)]);
+    expect(timeEnds(new Date(2026, 11, 5, 9, 0), new Date(2026, 11, 5, 9, 0), now)[0]).toMatch(/Dec/);
   });
 });

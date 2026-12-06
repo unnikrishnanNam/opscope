@@ -45,6 +45,7 @@ var managers = []managerRule{
 	{"kube-controller-manager", ClassController},
 	{"kube-scheduler", ClassController},
 	{"kubelet", ClassController},
+	{"operator", ClassController}, // Calico's Tigera operator, among others
 	{"*-controller", ClassController},
 	{"*-operator", ClassController},
 }

@@ -37,8 +37,20 @@
 
 .changes-chart-legend li {
   display: inline-flex;
+}
+
+/* Each entry says what it means on hover and focus (a Tooltip). */
+.changes-chart-key {
+  display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  border-radius: var(--radius-sm);
+  cursor: help;
+}
+
+.changes-chart-key:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .changes-chart-count {
@@ -64,6 +76,18 @@
   background: repeating-linear-gradient(135deg, var(--border-strong) 0 2px, transparent 2px 5px);
 }
 
+/* The plot is one tab stop; the arrow keys move along it. */
+.changes-chart-plot {
+  position: relative;
+  border-radius: var(--radius-sm);
+  touch-action: pan-y;
+}
+
+.changes-chart-plot:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
 .changes-chart-bars {
   display: flex;
   align-items: stretch;
@@ -81,8 +105,9 @@
   border-radius: 2px 2px 0 0;
 }
 
-.changes-chart-bar:hover {
+.changes-chart-bar.changes-chart-active {
   background: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .changes-chart-gap {
@@ -128,6 +153,12 @@
   background: var(--bad-mark);
 }
 
+.changes-chart-issues > .changes-chart-active:not(.changes-chart-issue) {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
 .changes-chart-axis {
   position: relative;
   height: 18px;
@@ -152,6 +183,128 @@
   transform: translateX(-100%);
   font-weight: var(--weight-strong);
   color: var(--text-muted);
+}
+
+/* The card for the stretch pointed at: under the plot, over what's below
+   it, never in the way of the bars. */
+.changes-chart-card {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  z-index: 20;
+  width: min(400px, 100%);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.changes-chart-card-when {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-subtle);
+}
+
+.changes-chart-card-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-1) 0 0;
+}
+
+.changes-chart-card-counts strong {
+  color: var(--text);
+}
+
+.changes-chart-card-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.changes-chart-card-quiet {
+  margin: var(--space-1) 0 0;
+}
+
+.changes-chart-card-title {
+  margin: var(--space-3) 0 0;
+  font-weight: var(--weight-strong);
+  color: var(--text);
+}
+
+.changes-chart-card-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changes-chart-card-list li {
+  display: grid;
+  grid-template-columns: 13px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.changes-chart-card-list .actor-icon {
+  align-self: start;
+  margin-top: 0.2em;
+}
+
+.changes-chart-card-what {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.changes-chart-card-name {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.changes-chart-card-message {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.changes-chart-card-time {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-subtle);
+}
+
+.changes-chart-card-dot {
+  align-self: start;
+  margin-top: 0.45em;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bad-mark);
+}
+
+.changes-chart-card-dot-warning {
+  background: var(--warn-mark, var(--bad-mark));
+}
+
+.changes-chart-card-more {
+  margin: var(--space-1) 0 0;
+  padding-left: calc(13px + var(--space-2));
+  font-size: var(--text-xs);
+}
+
+.changes-chart-card-gap {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-xs);
 }
 
 @media (max-width: 600px) {

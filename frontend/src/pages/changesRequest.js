@@ -136,6 +136,36 @@ export function actorClassLabel(cls) {
 // lists them.
 export const ACTOR_CLASSES = ["person", "automation", "controller", "unknown"];
 
+// What each class of actor is, for the chart legend's tooltips. The
+// field managers behind them are in backend/internal/changes/actor.go.
+export const ACTOR_ABOUT = {
+  person: "Someone ran a command by hand: kubectl, k9s.",
+  automation: "A deployment tool applied it, usually from Git or a pipeline: Helm, Argo CD, Flux, Terraform, Pulumi.",
+  controller:
+    "The cluster carrying out another change: the Deployment controller making ReplicaSets and pods, the scheduler, the kubelet, operators.",
+  unknown: "A program Opscope doesn't know (its name is still shown), or no record of who: Kubernetes doesn't record who deleted something.",
+};
+
+const BY = { person: "by people", automation: "by automation", controller: "by controllers", unknown: "by unknown actors" };
+
+// stretchSummary: one stretch of the Changes chart in words, for screen
+// readers and the hover card's first line. b has a count per class, and
+// issues, gap and gapWhole (the gap covers all of it) as the chart works
+// them out.
+export function stretchSummary(b) {
+  const total = ACTOR_CLASSES.reduce((n, c) => n + (b[c] ?? 0), 0);
+  const parts = [];
+  if (total === 0) parts.push(b.gapWhole ? "Opscope wasn't watching" : b.gap ? "no changes; Opscope wasn't watching for part of it" : "no changes");
+  else {
+    const by = ACTOR_CLASSES.filter((c) => b[c]).map((c) => `${b[c]} ${BY[c]}`);
+    parts.push(`${total} ${total === 1 ? "change" : "changes"} (${by.join(", ")})`);
+    if (b.gap) parts.push("Opscope wasn't watching for part of it");
+  }
+  const issues = b.issues?.length ?? 0;
+  if (issues) parts.push(`${issues} ${issues === 1 ? "issue" : "issues"} opened`);
+  return parts.join("; ");
+}
+
 // The tools a change's source names, as people write them.
 const TOOLS = { helm: "Helm", argocd: "Argo CD", flux: "Flux" };
 
@@ -249,4 +279,17 @@ export function withGaps(rows, gaps) {
     if (t !== 0) return t;
     return a.kind === "gap" ? -1 : b.kind === "gap" ? 1 : 0;
   });
+}
+
+// timeEnds: a span's two ends as people read them: "14:03" today, "5 Dec
+// 14:03" another day, with seconds when both fall in the same minute (a
+// quick restart), so a span never reads "14:03 to 14:03".
+export function timeEnds(from, to, now = new Date()) {
+  const short = (d, seconds) => {
+    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: seconds ? "2-digit" : undefined, hour12: false });
+    if (d.toDateString() === now.toDateString()) return time;
+    return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+  };
+  const same = from.getTime() !== to.getTime() && short(from) === short(to);
+  return [short(from, same), short(to, same)];
 }

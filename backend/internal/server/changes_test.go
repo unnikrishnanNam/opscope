@@ -329,6 +329,35 @@ func TestChangesTimeline(t *testing.T) {
 	if len(out.Gaps) != 1 {
 		t.Errorf("gaps %+v", out.Gaps)
 	}
+	// Each bucket names its changes for the hover card, without diffs.
+	if top := out.Buckets[0].Top; len(top) != 1 || top[0].ID != "image" || top[0].Diff != nil {
+		t.Errorf("bucket 0 top: %+v", top)
+	}
+	if len(out.Buckets[1].Top) != 0 {
+		t.Errorf("a bucket without changes names none: %+v", out.Buckets[1].Top)
+	}
+
+	// A person's change comes before a controller's newer one in its card.
+	err = history.Write(context.Background(), store.Batch{Changes: []store.Change{{ID: "hpa", Cluster: "lab",
+		Resource: ref("h1", "horizontalpodautoscalers", "web"), Op: store.OpUpdated, Version: 1, Seen: at(30).Add(30 * time.Second),
+		Actor: store.Actor{Class: "controller", Managers: []string{"kube-controller-manager"}}, Summary: "status"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = get(h, "/api/clusters/lab/changes/timeline?since="+from+"&until="+until)
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Buckets[30].Top) != 2 ||
+		out.Buckets[30].Top[0].ID != "scale" || out.Buckets[30].Top[1].ID != "hpa" {
+		t.Errorf("bucket 30 top: %+v", out.Buckets[30].Top)
+	}
+
+	// A range that starts mid-minute still has buckets on the minute; the
+	// first reaches back to its start and keeps that minute's change.
+	mid := at(0).Add(30 * time.Second).UTC().Format(time.RFC3339)
+	rec = get(h, "/api/clusters/lab/changes/timeline?since="+mid+"&until="+until)
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.From.Equal(at(0).Add(30*time.Second)) ||
+		!out.Buckets[0].From.Equal(at(0)) || out.Buckets[0].Person != 1 || !out.Buckets[1].From.Equal(at(1)) {
+		t.Errorf("round buckets: from %v, first %+v", out.From, out.Buckets[0])
+	}
 
 	// The same filters as the list.
 	rec = get(h, "/api/clusters/lab/changes/timeline?since="+from+"&until="+until+"&kind=configmaps")
@@ -337,7 +366,7 @@ func TestChangesTimeline(t *testing.T) {
 	}
 	// With no since, from when history began, an hour before the changes.
 	rec = get(h, "/api/clusters/lab/changes/timeline")
-	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.From.Equal(at(-60)) || out.Total != 3 || len(out.Buckets) > timelineBuckets+1 {
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.From.Equal(at(-60)) || out.Total != 4 || len(out.Buckets) > timelineBuckets+1 {
 		t.Errorf("all of history: from %v, total %d, %d buckets", out.From, out.Total, len(out.Buckets))
 	}
 	// A week back starts when history began, an hour before the changes.

@@ -141,7 +141,7 @@ and the next phase starts only after that.
   | ------------ | -------------------------------------------------------------------------------- |
   | `person`     | `kubectl`, `kubectl-client-side-apply`, `kubectl-edit`, `kubectl-patch`, `kubectl-rollout`, `kubectl-scale`, `kubectl-set`, `k9s` |
   | `automation` | `helm`, `argocd-controller`, `argocd-application-controller`, `kustomize-controller`, `helm-controller`, `terraform-provider-kubernetes` |
-  | `controller` | `kube-controller-manager`, `kube-scheduler`, other `*-controller` and `*-operator` managers |
+  | `controller` | `kube-controller-manager`, `kube-scheduler`, `kubelet`, `operator` (Calico's), other `*-controller` and `*-operator` managers |
   | `unknown`    | anything not in the table, shown with its manager name                           |
 
   An unknown manager's name is still shown, so nothing is hidden by the classification. A rule pack
@@ -272,6 +272,9 @@ and the next phase starts only after that.
   changed"), the actor and source ("helm · release shop"), and the risk tags. Filters: namespace
   picker, kind, actor class, risk tag, and a time range (last hour, 24 hours, 7 days, all).
   Gaps appear as lines in the list. Updates live, like the Issues page. Built in `/kit` first.
+  **Redesigned after C7:** a chart of changes over time first, then one sentence per change that
+  opens to its details, with search and a Filters panel. See "Changes page redesign" in the phase
+  notes.
 - **A rollout is one row, not thirty.** The pods, ReplicaSets and effective records a Deployment's
   change causes are grouped under it (by owner and a short time window, like v1.6 groups pod
   signals), and open to show them. Pod changes don't show as rows of their own by default; a
@@ -1044,3 +1047,81 @@ Goal: v1.7.0 is ready to tag.
 - **Release notes** drafted for the maintainer: what's new, upgrading (the volume and its
   StorageClass, an existing claim, no new permissions, what's stored, disk, memory, history without
   login), and notes.
+
+### Changes page redesign (2026-12-06)
+
+After C7 the Changes page was redesigned, on the `feature/changes-redesign` branch from
+`docs/change-log`. Two designs were drawn on a design canvas first: a bar chart with a side panel,
+and a plain dot timeline with one-sentence rows. The chosen page takes **the bar chart from the
+first and the rows and details from the second**, with an icon for who made each change instead of
+a lettered circle.
+
+- **What was built** (`d32c898`).
+  - **The chart.** Bars of changes over the range, stacked by who made them (people, automation,
+    controllers, unknown), in the same colours as the row icons. Issues that opened sit in a red
+    lane under the bars; stretches when Opscope wasn't watching are hatched. When history began
+    after the range's start, the chart starts then and says "since history began …".
+  - **Who made it, as an icon in its colour:** an orange person, a blue automation icon, a grey
+    gear for controllers, a purple question mark for unknown. The colours are `--actor-*` tokens,
+    with enough contrast in light and dark.
+  - **One sentence per row:** "kubectl-set changed the image of Deployment shop/web", or "Job
+    shop/certgen was deleted" when no one is known, with the change under it. A row whose object
+    got worse soon after says **"Failing after this"** or **"Degraded after this"**.
+  - **Details, the important things first:** what happened next (with the issue's link), what
+    changed, what it caused in one line ("1 ReplicaSet created, 3 Pods created…", with "Show all"),
+    who made it and the evidence, then Diff vs last known good, History and Open.
+  - **A simpler toolbar:** a search box (on the server, over all of history), a Filters button
+    whose panel holds kind, actor, tag and "Show pods", chips for what's set, and the range.
+  - **API:** `/changes` takes `q` and each row carries `after`, how its object's health got worse
+    within 15 minutes or before its next change, with the signal; `GET /changes/timeline` returns
+    the chart's counts, issues and gaps in about 48 round buckets. The store gained `CountChanges`
+    and a text filter, both in the conformance suite.
+- **Found in review and testing, and fixed** (`e89e795`).
+  - **An open row looked like it covered two rows.** A live update adds rows above the open one;
+    the row that slides under a still pointer takes the hover colour, which is close to an open
+    row's, so the two read as one block. Seen on Calico's certgen Job, which is recreated every 5
+    minutes. An open row is now framed, with a rail and firmer lines above and below.
+  - **The same pods under two rows.** A Job's "deletion started" and "deleted" come about 15 ms
+    apart, and each row's window looked back 2 seconds, into the other's. Each window now looks
+    back only as far as the one before it ends, and the neighbours are read from the store, not the
+    page, so paging and filters don't change it.
+  - **Pods after a restart as rows of their own.** At a start-up catch-up a pod can be read before
+    its ReplicaSet, and was saved with no owner. The owner is now looked up again when the change
+    is written.
+  - **Expired Events as "deleted between".** A collector gap in one kind reconciled that kind even
+    when the history doesn't keep it. Events, EndpointSlices, Endpoints and Leases are now skipped
+    there too.
+  - **Gaps that began up to a minute early.** The gap starts at the last heartbeat, written once a
+    minute. A clean stop now writes one as it stops, so the gap starts when Opscope stopped.
+  - With "Show pods", a row on an older page that is already under another row isn't shown twice.
+- **Added after review** (2026-12-06).
+  - **Calico's `operator` is a controller.** The table matched `*-operator` but not the plain name
+    Calico's Tigera operator uses, so its changes were unknown. Changes recorded before keep their
+    class.
+  - **The legend says what each entry means,** in a tooltip on hover and keyboard focus, and in the
+    entry's words for screen readers: who counts as people, automation, controllers and unknown,
+    what "Issues opened" and "Not watching" are.
+  - **Pointing at the chart shows what happened then.** A card under the plot names the stretch's
+    time, its changes by class, up to three of them as sentences (people's and tools' first, then
+    the newest) with "and N more", the issues that opened with their messages, and when Opscope
+    wasn't watching. A tap shows it on a phone, until a tap elsewhere. The chart is one tab stop:
+    the arrow keys, Home and End move along it, Escape closes the card, and a live region reads
+    each stretch. `/changes/timeline` gives each bucket a `top` of up to 3 changes from the
+    range's newest 1,000; a bucket older than those has counts but no names.
+  - **Buckets start on a round time** (14:30, not 14:31:07), so a stretch reads as what it is; the
+    first reaches back before the range to its start. Hour-long buckets are round in UTC, so in a
+    time zone with a half-hour offset they start at :30.
+  - **A short gap shows seconds:** "from 17:39:02 to 17:39:41", never "from 17:39 to 17:39", now
+    that a quick restart's gap is that short.
+- **Checked** on Opscope's own multipass cluster (read-only) and on kind: the certgen Job's churn
+  live with a row open, a broken image giving "Failing after this" two minutes later, a fix, a
+  foreground Job deletion and a scale, light and dark, 375 px, the keyboard, links to one change,
+  and every filter and range against `/changes/timeline`'s totals. `make test`, `go vet`, `gofmt`
+  and `go test -race` on the server, store and changes packages pass.
+- **Left for later.**
+  - A Job's "deletion started" row is credited to whoever created the Job: Kubernetes doesn't
+    record who deleted something, and the creator's entry is the newest.
+  - A row for an object deleted since still offers "Open Job", which leads to a page that's gone.
+  - Clicking a stretch of the chart could narrow the list to it.
+  - Test databases from builds before the Events fix still hold Event rows; they age out with
+    retention. No release has them.

@@ -387,16 +387,25 @@ to `until` (or now).
   "to": "2026-12-06T10:30:00Z",
   "historySince": "2026-11-30T08:00:00Z",
   "step": 1800,
-  "buckets": [{ "from": "2026-12-05T10:30:00Z", "person": 1, "automation": 0, "controller": 2, "unknown": 0 }],
+  "buckets": [
+    {
+      "from": "2026-12-05T10:30:00Z", "person": 1, "automation": 0, "controller": 2, "unknown": 0,
+      "top": [{ "id": "…", "resource": { "…": "…" }, "op": "updated", "seen": "2026-12-05T10:41:12Z", "actor": { "class": "person", "managers": ["kubectl-set"] }, "summary": "image web:1 → web:2" }]
+    }
+  ],
   "total": 38,
   "issues": [{ "signal": "…", "type": "replicas_unavailable", "severity": "critical", "opened": "2026-12-06T10:03:02Z", "resource": { "…": "…" }, "message": "0 of 3 replicas ready" }],
   "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }]
 }
 ```
 
-`step` is a bucket's length in seconds. `issues` are the warning and critical issues that opened in
-the range (in the namespace, if one is given; the other filters don't apply to them). Without a
-history store, `stored` is `false` and the rest is empty.
+`step` is a bucket's length in seconds. Buckets start on a round time (10:30, not 10:31:07), so the
+first one reaches back before `from` to its start. Each bucket's `top` names up to 3 of its changes
+for the chart's hover card, as `/changes` lists them without children: people's and tools' first,
+then the newest. Only the newest 1,000 changes of the range are named; a bucket older than those has
+its counts but no `top`. `issues` are the warning and critical issues that opened in the range (in
+the namespace, if one is given; the other filters don't apply to them). Without a history store,
+`stored` is `false` and the rest is empty.
 
 ### `GET /api/clusters/{id}/changes/{change}`
 
