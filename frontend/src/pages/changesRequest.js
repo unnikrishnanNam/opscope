@@ -7,6 +7,7 @@
 //   ?risk=image              one tag
 //   ?pods=1                  changes to objects others make (pods, ReplicaSets,
 //                            a CronJob's Jobs) as rows too
+//   ?q=web                   changes whose object, summary or actor has this in it
 //   ?change=<id>             a row to open and scroll to
 //
 // Filtering happens on the server: history is too long to load whole.
@@ -56,13 +57,14 @@ export function changesRequest(params) {
     actor: params.get("actor") ?? "",
     risk: params.get("risk") ?? "",
     pods: params.get("pods") === "1",
+    q: (params.get("q") ?? "").trim(),
     change: params.get("change") ?? "",
   };
 }
 
-// changesPath is the API path for a request's first page (or the page
-// after `cursor`).
-export function changesPath(clusterId, r, cursor = "") {
+// filterQuery is the API query for a request's filters, which /changes
+// and /changes/timeline share.
+function filterQuery(r) {
   const q = new URLSearchParams();
   if (r.namespace) q.set("namespace", r.namespace);
   if (r.range !== "all") q.set("since", r.range);
@@ -70,6 +72,20 @@ export function changesPath(clusterId, r, cursor = "") {
   if (r.actor) q.set("actor", r.actor);
   if (r.risk) q.set("risk", r.risk);
   if (r.pods) q.set("pods", "true");
+  if (r.q) q.set("q", r.q);
+  return q;
+}
+
+// timelinePath is the API path for the chart above the list.
+export function timelinePath(clusterId, r) {
+  const query = filterQuery(r).toString();
+  return `/clusters/${encodeURIComponent(clusterId)}/changes/timeline${query ? "?" + query : ""}`;
+}
+
+// changesPath is the API path for a request's first page (or the page
+// after `cursor`).
+export function changesPath(clusterId, r, cursor = "") {
+  const q = filterQuery(r);
   if (cursor) q.set("cursor", cursor);
   const query = q.toString();
   return `/clusters/${encodeURIComponent(clusterId)}/changes${query ? "?" + query : ""}`;
@@ -114,6 +130,97 @@ export function actorClassLabel(cls) {
   return (
     { person: "A person", automation: "Automation", controller: "A controller", unknown: "Not known" }[cls] ?? cls
   );
+}
+
+// The classes of actor, in the order the chart stacks them and its legend
+// lists them.
+export const ACTOR_CLASSES = ["person", "automation", "controller", "unknown"];
+
+// The tools a change's source names, as people write them.
+const TOOLS = { helm: "Helm", argocd: "Argo CD", flux: "Flux" };
+
+// actorName is who made a change, as a sentence starts: the field
+// manager ("kubectl-patch"), the tool for a change from a release or app
+// ("Helm"), or "" when no one is known.
+export function actorName(actor) {
+  const source = actor?.source;
+  if (source && TOOLS[source.tool]) return TOOLS[source.tool];
+  const managers = actor?.managers ?? [];
+  if (managers.length === 0) return "";
+  if (managers.length === 1) return managers[0];
+  return `${managers[0]} and ${managers.length === 2 ? managers[1] : `${managers.length - 1} others`}`;
+}
+
+// What an update did, by its riskiest tag (changes list tags riskiest
+// first): "kubectl-patch changed the image of Deployment shop/web".
+const VERBS = {
+  image: "changed the image of",
+  resources: "changed the resources of",
+  probes: "changed the probes of",
+  env: "changed the env of",
+  command: "changed the command of",
+  security: "changed the security settings of",
+  selector: "changed the selector of",
+  replicas: "scaled",
+  ports: "changed the ports of",
+  scheduling: "changed the scheduling of",
+  storage: "changed the storage of",
+  routing: "changed the routing of",
+  schedule: "changed the schedule of",
+  restart: "restarted",
+  metadata: "changed the labels or annotations of",
+};
+
+// changeVerb is what a change did to its object, for a sentence with the
+// actor first: "changed the image of", "created", "scaled".
+export function changeVerb(row) {
+  if (row.op === "created") return "created";
+  if (row.op === "deleted") return "deleted";
+  if (row.op === "effective") return "started";
+  const tag = (row.risk ?? []).find((t) => t !== "lifecycle" && t !== "other");
+  if (tag === "config") return ["configmaps", "secrets"].includes(row.resource?.resource) ? "changed keys in" : "changed the config of";
+  return VERBS[tag] ?? "changed";
+}
+
+// passiveVerb is the same with no one to say made it: "Deployment
+// shop/web was changed".
+export function passiveVerb(row) {
+  return { created: "was created", deleted: "was deleted", effective: "started" }[row.op] ?? "was changed";
+}
+
+// changeDetail is the line under a row's sentence: its summary, unless the
+// sentence already says it ("restarted", "created"), and where it came
+// from ("release cart").
+export function changeDetail(row) {
+  const parts = [];
+  if (row.summary && !["created", "deleted", "restarted"].includes(row.summary)) parts.push(row.summary);
+  const s = row.actor?.source;
+  if (s) parts.push(`${{ helm: "release", argocd: "app", flux: "Flux" }[s.tool] ?? s.tool} ${s.name}`);
+  return parts.join(" · ");
+}
+
+// causedSummary says what a change caused, from the changes under it:
+// "1 ReplicaSet created, 3 Pods created, 3 Pods deleted".
+export function causedSummary(children) {
+  const counts = new Map();
+  for (const c of children ?? []) {
+    if (c.op === "effective") continue;
+    const key = `${c.resource.kind}|${c.op === "updated" ? "changed" : c.op}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const order = { created: 0, changed: 1, deleted: 2 };
+  return [...counts]
+    .map(([key, n]) => {
+      const [kind, op] = key.split("|");
+      return { kind, op, n };
+    })
+    .sort((a, b) => order[a.op] - order[b.op])
+    .map(({ kind, op, n }) => `${n} ${n === 1 ? kind : plural(kind)} ${op}`)
+    .join(", ");
+}
+
+function plural(kind) {
+  return kind.endsWith("s") ? kind + "es" : kind + "s";
 }
 
 // merged adds a further page's rows to those already shown, without the

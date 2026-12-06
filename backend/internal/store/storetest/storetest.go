@@ -29,6 +29,7 @@ func Run(t *testing.T, open Open) {
 		{"WritesAreIdempotent", writesAreIdempotent},
 		{"ChangesPageNewestFirst", changesPageNewestFirst},
 		{"ChangeFilters", changeFilters},
+		{"CountChanges", countChanges},
 		{"BadCursor", badCursor},
 		{"Versions", versions},
 		{"Named", named},
@@ -243,6 +244,12 @@ func changeFilters(t *testing.T, s store.Store) {
 		{"no pods", store.ChangeQuery{NoPods: true}, []string{"6", "5", "4", "1"}},
 		{"no owned", store.ChangeQuery{NoOwned: true}, []string{"6", "5", "4", "1"}},
 		{"combined", store.ChangeQuery{Namespace: "shop", NoPods: true, Actors: []string{"person"}}, []string{"4"}},
+		{"text in the name, any case", store.ChangeQuery{Text: "CM"}, []string{"5", "4"}},
+		{"text in the namespace", store.ChangeQuery{Text: "othe"}, []string{"5"}},
+		{"text in the kind", store.ChangeQuery{Text: "node"}, []string{"6"}},
+		{"text in the summary", store.ChangeQuery{Text: "web:2", NoOwned: true}, []string{"6", "5", "4", "1"}},
+		{"text in the actor", store.ChangeQuery{Text: "kubectl-edit", UID: "d1"}, []string{"1"}},
+		{"text is not a pattern", store.ChangeQuery{Text: "web_%"}, []string{}},
 	} {
 		tc.q.Cluster = "c1"
 		page, err := s.Changes(ctx, tc.q)
@@ -252,6 +259,42 @@ func changeFilters(t *testing.T, s store.Store) {
 		if got := ids(page.Items); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func countChanges(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	mk := func(id, actor string, seen time.Time) store.Change {
+		c := change(id, "u"+id, "deployments", seen)
+		c.Actor.Class = actor
+		return c
+	}
+	write(t, s, store.Batch{Changes: []store.Change{
+		mk("1", "person", at(0)),
+		mk("2", "person", at(9*time.Minute)),
+		mk("3", "controller", at(5*time.Minute)),
+		mk("4", "automation", at(25*time.Minute)),
+		mk("5", "person", at(-time.Minute)), // before the start
+	}})
+	got, err := s.CountChanges(ctx, store.ChangeQuery{Cluster: "c1", Since: at(0)}, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.Count{{From: at(0), Class: "controller", N: 1}, {From: at(0), Class: "person", N: 2},
+		{From: at(20 * time.Minute), Class: "automation", N: 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("counts:\n got %+v\nwant %+v", got, want)
+	}
+	// The same filters as Changes.
+	got, err = s.CountChanges(ctx, store.ChangeQuery{Cluster: "c1", Since: at(0), Actors: []string{"person"}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.Count{{From: at(0), Class: "person", N: 2}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("filtered counts: %+v, want %+v", got, want)
+	}
+	if _, err := s.CountChanges(ctx, store.ChangeQuery{Cluster: "c1"}, time.Hour); err == nil {
+		t.Error("counting with no start should fail")
 	}
 }
 

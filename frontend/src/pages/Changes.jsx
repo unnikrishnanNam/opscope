@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useLocation, useOutletContext, useSearchParams } from "react-router";
 import { api, useApi } from "../api.js";
 import Button from "../components/Button.jsx";
 import { Callout, EmptyState } from "../components/Callout.jsx";
 import ChangeList from "../components/ChangeList.jsx";
-import { Select } from "../components/Field.jsx";
+import ChangesChart from "../components/ChangesChart.jsx";
+import { SearchInput, Select } from "../components/Field.jsx";
 import { Skeleton } from "../components/Loading.jsx";
 import { PageHeader } from "../components/PageHeader.jsx";
 import { SegmentedControl, Switch } from "../components/Toggle.jsx";
-import { ChangesIcon } from "../components/icons.jsx";
+import { ChangesIcon, CloseIcon, FilterIcon } from "../components/icons.jsx";
 import { singular } from "../format.js";
 import { allPages, nsQuery } from "../sections.js";
-import { ACTORS, RANGES, TAGS, changesPath, changesRequest, merged, withChangesFilter } from "./changesRequest.js";
+import { ACTORS, RANGES, TAGS, changesPath, changesRequest, merged, timelinePath, withChangesFilter } from "./changesRequest.js";
 import "./Changes.css";
 
 // Without live updates (see live.js).
@@ -24,9 +25,13 @@ const KINDS = allPages
   .map((p) => ({ value: p.resource, label: singular(p.label) }))
   .sort((a, b) => a.label.localeCompare(b.label));
 
-// The Changes page: what changed in the cluster, newest first, a rollout
-// one row. Filters live in the URL (changesRequest.js) and are applied on
-// the server; older changes load a page at a time.
+// What the chart says of each range.
+const RANGE_WORDS = { "1h": "in the last hour", "24h": "in the last 24 hours", "7d": "in the last 7 days", all: "since history began" };
+
+// The Changes page: a chart of when things changed and broke, then what
+// changed, newest first, a row a sentence that opens to its details. A
+// rollout is one row. Filters live in the URL (changesRequest.js) and are
+// applied on the server; older changes load a page at a time.
 export default function Changes({ page }) {
   const { cluster, reachable } = useOutletContext();
   const [params, setParams] = useSearchParams();
@@ -34,6 +39,7 @@ export default function Changes({ page }) {
   const r = changesRequest(params);
   const path = reachable ? changesPath(cluster.id, r) : null;
   const { data, error } = useApi(path, { refreshMs: REFRESH_MS, live: "changes" });
+  const { data: timeline } = useApi(reachable ? timelinePath(cluster.id, r) : null, { refreshMs: REFRESH_MS, live: "changes" });
 
   // Older pages, loaded on request; a new filter starts again.
   const [older, setOlder] = useState({ path, rows: [], gaps: [], next: null, loading: false, error: null });
@@ -56,7 +62,7 @@ export default function Changes({ page }) {
   const loadChange = useCallback((id) => api(`/clusters/${encodeURIComponent(cluster.id)}/changes/${encodeURIComponent(id)}`), [cluster.id]);
 
   const set = (name, value) => setParams(withChangesFilter(params, name, value), { replace: true });
-  const filtering = r.kind || r.actor || r.risk;
+  const filtering = r.kind || r.actor || r.risk || r.q;
 
   return (
     <section className="changes-page">
@@ -71,32 +77,10 @@ export default function Changes({ page }) {
         </EmptyState>
       ) : (
         <>
-          <div className="changes-filters">
-            <SegmentedControl label="Time range" size="sm" value={r.range} onChange={(v) => set("range", v === "24h" ? "" : v)} options={RANGES} />
-            <FilterSelect label="Kind" value={r.kind} all="All kinds" options={KINDS} onChange={(v) => set("kind", v)} />
-            <FilterSelect label="By" value={r.actor} all="Anyone" options={ACTORS} onChange={(v) => set("actor", v)} />
-            <FilterSelect label="Tag" value={r.risk} all="All tags" options={TAGS} onChange={(v) => set("risk", v)} />
-            <Switch
-              checked={r.pods}
-              onChange={(on) => set("pods", on ? "1" : "")}
-              title="Also list the changes to objects others make, as rows of their own: a rollout's pods and ReplicaSets, a CronJob's Jobs. They're always under the change that caused them."
-            >
-              Show pods, ReplicaSets and Jobs
-            </Switch>
-            {filtering && (
-              <Button
-                size="sm"
-                variant="quiet"
-                onClick={() => {
-                  let p = params;
-                  for (const f of ["kind", "actor", "risk"]) p = withChangesFilter(p, f, "");
-                  setParams(p, { replace: true });
-                }}
-              >
-                Clear filters
-              </Button>
-            )}
-          </div>
+          {timeline?.stored && <ChangesChart timeline={timeline} range={RANGE_WORDS[r.range]} />}
+          {!timeline && !error && <Skeleton height={168} />}
+
+          <Toolbar r={r} params={params} setParams={setParams} set={set} />
 
           {error && !data ? (
             <Callout tone="error" title="Couldn't load the changes" detail={error.detail}>
@@ -137,6 +121,85 @@ export default function Changes({ page }) {
   );
 }
 
+// The filters a Filters button opens, with what each says when set.
+const FILTERS = [
+  { name: "kind", label: "Kind", all: "All kinds", options: KINDS },
+  { name: "actor", label: "By", all: "Anyone", options: ACTORS },
+  { name: "risk", label: "Tag", all: "All tags", options: TAGS },
+];
+
+// Toolbar: a search, the Filters button and what's filtered on, and the
+// range. The search waits for a pause in typing before it asks again.
+function Toolbar({ r, params, setParams, set }) {
+  const [text, setText] = useState(r.q);
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  useEffect(() => setText(r.q), [r.q]);
+  useEffect(() => {
+    if (text.trim() === r.q) return;
+    const t = setTimeout(() => set("q", text.trim()), 300);
+    return () => clearTimeout(t);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const active = FILTERS.filter((f) => r[f.name]);
+  const count = active.length + (r.pods ? 1 : 0);
+  const clear = () => {
+    let p = params;
+    for (const f of ["kind", "actor", "risk", "pods"]) p = withChangesFilter(p, f, "");
+    setParams(p, { replace: true });
+  };
+
+  return (
+    <div className="changes-toolbar">
+      <div className="changes-toolbar-row">
+        <SearchInput className="changes-search" value={text} onChange={setText} label="Search the changes" placeholder="Search: a name, an image, helm…" />
+        <Button icon={FilterIcon} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((o) => !o)}>
+          Filters{count > 0 && <span className="changes-filter-count">{count}</span>}
+        </Button>
+        {!open &&
+          active.map((f) => (
+            <span key={f.name} className="changes-chip">
+              {f.label}: {f.options.find((o) => o.value === r[f.name])?.label ?? r[f.name]}
+              <button type="button" aria-label={`Clear ${f.label}`} onClick={() => set(f.name, "")}>
+                <CloseIcon size={12} />
+              </button>
+            </span>
+          ))}
+        {!open && r.pods && (
+          <span className="changes-chip">
+            With pods and ReplicaSets
+            <button type="button" aria-label="Clear: with pods and ReplicaSets" onClick={() => set("pods", "")}>
+              <CloseIcon size={12} />
+            </button>
+          </span>
+        )}
+        <div className="changes-range">
+          <SegmentedControl label="Time range" size="sm" value={r.range} onChange={(v) => set("range", v === "24h" ? "" : v)} options={RANGES} />
+        </div>
+      </div>
+      {open && (
+        <div id={panelId} className="changes-filters">
+          {FILTERS.map((f) => (
+            <FilterSelect key={f.name} label={f.label} value={r[f.name]} all={f.all} options={f.options} onChange={(v) => set(f.name, v)} />
+          ))}
+          <Switch
+            checked={r.pods}
+            onChange={(on) => set("pods", on ? "1" : "")}
+            title="Also list the changes to objects others make, as rows of their own: a rollout's pods and ReplicaSets, a CronJob's Jobs. They're always under the change that caused them."
+          >
+            Pods, ReplicaSets and Jobs as rows
+          </Switch>
+          {count > 0 && (
+            <Button size="sm" variant="quiet" onClick={clear}>
+              Clear filters
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // About says how far back history goes, whether changes are being
 // recorded, and which kinds' changes Opscope can't see.
 function About({ data }) {
@@ -168,7 +231,7 @@ function Nothing({ r, filtering, gaps }) {
   const when = { "1h": " in the last hour", "24h": " in the last 24 hours", "7d": " in the last 7 days", all: "" }[r.range];
   return (
     <EmptyState icon={ChangesIcon} title={`Nothing changed${where}${when}${filtering ? " that matches these filters" : ""}`}>
-      {filtering ? "Clear the filters, or pick a longer range." : r.range !== "all" ? "Pick a longer range." : "Changes show here as they happen."}
+      {filtering ? "Clear the search and filters, or pick a longer range." : r.range !== "all" ? "Pick a longer range." : "Changes show here as they happen."}
       {gaps.length > 0 && " Opscope wasn't watching for some of that time."}
     </EmptyState>
   );

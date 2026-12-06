@@ -28,7 +28,7 @@ export const sections = [
       { path: "overview", shortcut: "g o", icon: icons.OverviewIcon, label: "Overview", about: "Counts, node health and recent warnings at a glance." },
       { path: "topology", shortcut: "g t", icon: icons.TopologyIcon, aliases: ["map", "graph", "uses", "using"], label: "Topology", about: "How objects connect: what each one needs, and what needs it." },
       { path: "issues", shortcut: "g i", icon: icons.IssuesIcon, aliases: ["problems", "health", "signals", "alerts"], label: "Issues", about: "What's wrong right now, worst first: each problem in plain words, with what it was read from." },
-      { path: "changes", shortcut: "g h", icon: icons.ChangesIcon, aliases: ["history", "log", "changelog", "audit", "what changed", "who changed"], label: "Changes", about: "What changed in the cluster, who changed it and what kind of change it was, newest first." },
+      { path: "changes", shortcut: "g h", icon: icons.ChangesIcon, aliases: ["history", "log", "changelog", "audit", "what changed", "who changed"], label: "Changes", about: "What changed in the cluster, who changed it, and what happened next." },
       { path: "nodes", shortcut: "g n", icon: icons.NodesIcon, resource: "nodes", aliases: ["no", "node"], clusterScoped: true, metrics: "nodes", label: "Nodes", about: "Machines in the cluster, their status, capacity and usage." },
     ],
   },

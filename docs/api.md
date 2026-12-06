@@ -302,7 +302,8 @@ from the history store. Query parameters, all optional: `namespace`; `kind`, `ac
 `automation`, `controller`, `unknown`), `risk` (tags) and `op` (`created`, `updated`, `deleted`,
 `effective`), each one or more, comma-separated; `since` and `until`, RFC 3339 times or a span back
 from now (`1h`, `24h`, `7d`); `pods=true`, to list changes to objects others control (pods,
-ReplicaSets, a CronJob's Jobs) as rows of their own; `limit` (100 by default, at most 200); and
+ReplicaSets, a CronJob's Jobs) as rows of their own; `q`, changes whose object's name, namespace
+or kind, summary or actor contains it, in any case; `limit` (100 by default, at most 200); and
 `cursor`, the previous page's `next`.
 
 ```json
@@ -331,7 +332,12 @@ ReplicaSets, a CronJob's Jobs) as rows of their own; `limit` (100 by default, at
       "children": [
         { "id": "…", "resource": { "resource": "replicasets", "kind": "ReplicaSet", "name": "web-7cdddb7cc9", "…": "…" }, "owner": { "…": "…" }, "op": "created", "summary": "created", "…": "…" },
         { "id": "…", "resource": { "resource": "pods", "kind": "Pod", "name": "web-7cdddb7cc9-2nmgq", "…": "…" }, "op": "effective", "summary": "web started with changed configmap/web-config", "…": "…" }
-      ]
+      ],
+      "after": {
+        "to": "failing",
+        "at": "2026-12-06T10:03:02Z",
+        "signal": { "id": "…", "type": "replicas_unavailable", "severity": "critical", "message": "0 of 3 replicas ready", "resource": { "…": "…" } }
+      }
     }
   ],
   "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }],
@@ -353,6 +359,11 @@ A change to a Deployment, StatefulSet, DaemonSet, CronJob or Job has under it, i
 15 minutes: a rollout's ReplicaSet and pods, what their containers started with. At most 100;
 `moreChildren` says there were more. Those changes aren't rows of their own.
 
+`after` is set on a created or updated row whose object's health got worse (to `degraded` or
+`failing`) after it, before its next change or within 15 minutes: when, and the signal that made it
+so (the worst, if there were several; with `resolved` once it cleared). It says what followed the
+change, not that the change caused it.
+
 `gaps` are the times in the page's span when Opscope wasn't watching (`opscope_stopped`,
 `stopped`, `unreachable`), may have missed changes (`relist`, `subscriber_lagged`,
 `store_behind`; with `resource` when it was one kind), or when the cluster's ID began pointing at a
@@ -360,6 +371,31 @@ different cluster (`cluster_replaced`). `stored` is `false` without a history st
 saying why, and no rows; `recording` is `false` while changes aren't being recorded (live data
 off, or the cluster not watched yet), with `reason`. `partial` lists the kinds Opscope can't read,
 whose changes aren't recorded.
+
+### `GET /api/clusters/{id}/changes/timeline`
+
+The Changes page's chart: how many changes `/changes` would list over a range, by actor class, in
+about 48 buckets of a round length. It takes the same filters as `/changes` (but `limit` and
+`cursor`). The range runs from `since` (or when history began, if that's later, or with no `since`)
+to `until` (or now).
+
+```json
+{
+  "stored": true,
+  "from": "2026-12-05T10:30:00Z",
+  "to": "2026-12-06T10:30:00Z",
+  "historySince": "2026-11-30T08:00:00Z",
+  "step": 1800,
+  "buckets": [{ "from": "2026-12-05T10:30:00Z", "person": 1, "automation": 0, "controller": 2, "unknown": 0 }],
+  "total": 38,
+  "issues": [{ "signal": "…", "type": "replicas_unavailable", "severity": "critical", "opened": "2026-12-06T10:03:02Z", "resource": { "…": "…" }, "message": "0 of 3 replicas ready" }],
+  "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }]
+}
+```
+
+`step` is a bucket's length in seconds. `issues` are the warning and critical issues that opened in
+the range (in the namespace, if one is given; the other filters don't apply to them). Without a
+history store, `stored` is `false` and the rest is empty.
 
 ### `GET /api/clusters/{id}/changes/{change}`
 

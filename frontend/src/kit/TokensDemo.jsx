@@ -65,6 +65,14 @@ const COLOUR_GROUPS = [
     ],
   },
   {
+    title: "Who made a change",
+    tokens: ["actor-person", "actor-automation", "actor-controller", "actor-unknown"].map((name) => ({
+      name,
+      note: "Changes icons and chart",
+      checks: [["surface", MARK], ["surface-2", MARK]],
+    })),
+  },
+  {
     title: "Code",
     tokens: ["code-key", "code-string", "code-literal", "code-comment"].map((name) => ({
       name,

@@ -1,5 +1,19 @@
 import { describe, expect, test } from "vitest";
-import { actorLabel, changesLink, changesPath, changesRequest, merged, withChangesFilter, withGaps } from "./changesRequest.js";
+import {
+  actorLabel,
+  actorName,
+  causedSummary,
+  changeDetail,
+  changeVerb,
+  changesLink,
+  changesPath,
+  changesRequest,
+  merged,
+  passiveVerb,
+  timelinePath,
+  withChangesFilter,
+  withGaps,
+} from "./changesRequest.js";
 
 describe("changesRequest", () => {
   test("defaults to the last day, and reads every filter", () => {
@@ -10,10 +24,12 @@ describe("changesRequest", () => {
       actor: "",
       risk: "",
       pods: false,
+      q: "",
       change: "",
     });
     const r = changesRequest(new URLSearchParams("ns=shop&range=7d&kind=deployments&actor=person&risk=image&pods=1&change=abc"));
-    expect(r).toEqual({ namespace: "shop", range: "7d", kind: "deployments", actor: "person", risk: "image", pods: true, change: "abc" });
+    expect(r).toEqual({ namespace: "shop", range: "7d", kind: "deployments", actor: "person", risk: "image", pods: true, q: "", change: "abc" });
+    expect(changesRequest(new URLSearchParams("q=+web+")).q).toBe("web");
     expect(changesRequest(new URLSearchParams("range=forever")).range).toBe("24h");
   });
 
@@ -21,6 +37,12 @@ describe("changesRequest", () => {
     expect(changesPath("lab", changesRequest(new URLSearchParams("")))).toBe("/clusters/lab/changes?since=24h");
     const r = changesRequest(new URLSearchParams("ns=shop&range=all&risk=image&pods=1"));
     expect(changesPath("lab", r, "abc=")).toBe("/clusters/lab/changes?namespace=shop&risk=image&pods=true&cursor=abc%3D");
+  });
+
+  test("the chart asks for the same filters", () => {
+    const r = changesRequest(new URLSearchParams("ns=shop&actor=person&q=web"));
+    expect(timelinePath("lab", r)).toBe("/clusters/lab/changes/timeline?namespace=shop&since=24h&actor=person&q=web");
+    expect(changesPath("lab", r)).toBe("/clusters/lab/changes?namespace=shop&since=24h&actor=person&q=web");
   });
 
   test("a filter set drops an opened row", () => {
@@ -55,5 +77,47 @@ describe("changesRequest", () => {
     ];
     const gaps = [{ from: "2026-12-06T10:10:00Z", to: "2026-12-06T10:15:00Z", reason: "opscope_stopped" }];
     expect(withGaps(rows, gaps).map((i) => (i.kind === "gap" ? "gap" : i.row.id))).toEqual(["new", "gap", "between", "old"]);
+  });
+});
+
+describe("a row's sentence", () => {
+  const row = (op, risk, resource = "deployments", summary = "") => ({ op, risk, summary, resource: { resource, kind: "Deployment" } });
+
+  test("the actor is the tool for a release or app, else the field manager", () => {
+    expect(actorName({ class: "automation", managers: ["helm"], source: { tool: "helm", name: "cart" } })).toBe("Helm");
+    expect(actorName({ class: "automation", managers: ["argocd-controller"], source: { tool: "argocd", name: "shop" } })).toBe("Argo CD");
+    expect(actorName({ class: "person", managers: ["kubectl-patch"] })).toBe("kubectl-patch");
+    expect(actorName({ class: "person", managers: ["kube-controller-manager", "kubectl"] })).toBe("kube-controller-manager and kubectl");
+    expect(actorName({ class: "person", managers: ["a", "b", "c"] })).toBe("a and 2 others");
+    expect(actorName({ class: "unknown", managers: [] })).toBe("");
+  });
+
+  test("the verb is the riskiest tag's", () => {
+    expect(changeVerb(row("updated", ["image", "other"]))).toBe("changed the image of");
+    expect(changeVerb(row("updated", ["replicas"]))).toBe("scaled");
+    expect(changeVerb(row("updated", ["restart"]))).toBe("restarted");
+    expect(changeVerb(row("updated", ["config"], "configmaps"))).toBe("changed keys in");
+    expect(changeVerb(row("updated", ["config"]))).toBe("changed the config of");
+    expect(changeVerb(row("updated", ["other"]))).toBe("changed");
+    expect(changeVerb(row("created", ["lifecycle"]))).toBe("created");
+    expect(changeVerb(row("deleted", ["lifecycle"]))).toBe("deleted");
+    expect(passiveVerb(row("deleted", ["lifecycle"]))).toBe("was deleted");
+    expect(passiveVerb(row("updated", ["image"]))).toBe("was changed");
+  });
+
+  test("the detail line doesn't repeat the sentence, and names the release", () => {
+    expect(changeDetail(row("updated", ["image"], "deployments", "image web:1 → web:2"))).toBe("image web:1 → web:2");
+    expect(changeDetail(row("updated", ["restart"], "deployments", "restarted"))).toBe("");
+    expect(changeDetail({ ...row("updated", ["image"], "deployments", "image a → b"), actor: { source: { tool: "helm", name: "cart" } } })).toBe(
+      "image a → b · release cart",
+    );
+  });
+
+  test("what a change caused, counted", () => {
+    const c = (kind, op) => ({ op, resource: { kind } });
+    expect(
+      causedSummary([c("Pod", "deleted"), c("ReplicaSet", "created"), c("Pod", "created"), c("Pod", "created"), c("Pod", "updated"), c("Pod", "effective")]),
+    ).toBe("1 ReplicaSet created, 2 Pods created, 1 Pod changed, 1 Pod deleted");
+    expect(causedSummary([])).toBe("");
   });
 });

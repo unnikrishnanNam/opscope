@@ -322,6 +322,44 @@ func (s *DB) Changes(ctx context.Context, q store.ChangeQuery) (store.Page[store
 	if err := s.check(); err != nil {
 		return store.Page[store.Change]{}, err
 	}
+	where, args := changeWhere(q)
+	if q.Cursor != "" {
+		seen, id, err := decodeCursor(q.Cursor)
+		if err != nil {
+			return store.Page[store.Change]{}, err
+		}
+		where = append(where, "(seen < ? OR (seen = ? AND id < ?))")
+		args = append(args, seen, seen, id)
+	}
+	limit := pageLimit(q.Limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+changeColumns+` FROM changes WHERE `+strings.Join(where, " AND ")+
+		` ORDER BY seen DESC, id DESC LIMIT ?`, append(args, limit+1)...)
+	if err != nil {
+		return store.Page[store.Change]{}, err
+	}
+	defer rows.Close()
+	page := store.Page[store.Change]{Items: []store.Change{}}
+	for rows.Next() {
+		c, err := scanChange(rows, false)
+		if err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, c)
+	}
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if len(page.Items) > limit {
+		page.Items = page.Items[:limit]
+		last := page.Items[limit-1]
+		page.Next = encodeCursor(ms(last.Seen), last.ID)
+	}
+	return page, nil
+}
+
+// changeWhere is the WHERE clause for the changes a query picks, but for
+// its cursor.
+func changeWhere(q store.ChangeQuery) ([]string, []any) {
 	where, args := []string{"cluster = ?"}, []any{q.Cluster}
 	add := func(cond string, a ...any) { where = append(where, cond); args = append(args, a...) }
 	if q.UID != "" {
@@ -350,6 +388,12 @@ func (s *DB) Changes(ctx context.Context, q store.ChangeQuery) (store.Page[store
 		}
 		where = append(where, "("+strings.Join(ors, " OR ")+")")
 	}
+	if q.Text != "" {
+		// LIKE ignores ASCII case. The actor is JSON: its managers and source.
+		p := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q.Text) + "%"
+		add(`(name LIKE ? ESCAPE '\' OR namespace LIKE ? ESCAPE '\' OR kind LIKE ? ESCAPE '\'
+			OR summary LIKE ? ESCAPE '\' OR actor LIKE ? ESCAPE '\')`, p, p, p, p, p)
+	}
 	if q.NoPods {
 		add("resource <> 'pods'")
 	}
@@ -362,37 +406,38 @@ func (s *DB) Changes(ctx context.Context, q store.ChangeQuery) (store.Page[store
 	if !q.Until.IsZero() {
 		add("seen <= ?", ms(q.Until))
 	}
-	if q.Cursor != "" {
-		seen, id, err := decodeCursor(q.Cursor)
-		if err != nil {
-			return store.Page[store.Change]{}, err
-		}
-		add("(seen < ? OR (seen = ? AND id < ?))", seen, seen, id)
+	return where, args
+}
+
+// CountChanges counts changes by actor class in buckets of step from
+// q.Since.
+func (s *DB) CountChanges(ctx context.Context, q store.ChangeQuery, step time.Duration) ([]store.Count, error) {
+	if err := s.check(); err != nil {
+		return nil, err
 	}
-	limit := pageLimit(q.Limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+changeColumns+` FROM changes WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY seen DESC, id DESC LIMIT ?`, append(args, limit+1)...)
+	if q.Since.IsZero() || step < time.Millisecond {
+		return nil, fmt.Errorf("counting changes needs a start and a step of at least a millisecond")
+	}
+	where, args := changeWhere(q)
+	since, size := ms(q.Since), step.Milliseconds()
+	rows, err := s.db.QueryContext(ctx, `SELECT (seen - ?) / ? AS bucket, actor_class, COUNT(*) FROM changes WHERE `+
+		strings.Join(where, " AND ")+` GROUP BY bucket, actor_class ORDER BY bucket, actor_class`,
+		append([]any{since, size}, args...)...)
 	if err != nil {
-		return store.Page[store.Change]{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	page := store.Page[store.Change]{Items: []store.Change{}}
+	out := []store.Count{}
 	for rows.Next() {
-		c, err := scanChange(rows, false)
-		if err != nil {
-			return page, err
+		var bucket int64
+		var c store.Count
+		if err := rows.Scan(&bucket, &c.Class, &c.N); err != nil {
+			return nil, err
 		}
-		page.Items = append(page.Items, c)
+		c.From = fromMs(since + bucket*size)
+		out = append(out, c)
 	}
-	if err := rows.Err(); err != nil {
-		return page, err
-	}
-	if len(page.Items) > limit {
-		page.Items = page.Items[:limit]
-		last := page.Items[limit-1]
-		page.Next = encodeCursor(ms(last.Seen), last.ID)
-	}
-	return page, nil
+	return out, rows.Err()
 }
 
 // Change returns one change with its diff.

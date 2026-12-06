@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -44,6 +46,26 @@ type changeRow struct {
 	// workload's next change: a rollout is one row, not thirty.
 	Children     []store.Change `json:"children,omitempty"`
 	MoreChildren bool           `json:"moreChildren,omitempty"`
+	// After is how the object's health got worse soon after this change,
+	// before its next one: what the change may have caused.
+	After *afterChange `json:"after,omitempty"`
+}
+
+// afterChange is an object's health getting worse after one of its
+// changes, with the signal that made it so.
+type afterChange struct {
+	To     string       `json:"to"` // degraded or failing
+	At     time.Time    `json:"at"`
+	Signal *afterSignal `json:"signal,omitempty"`
+}
+
+type afterSignal struct {
+	ID       string    `json:"id"`
+	Type     string    `json:"type"`
+	Severity string    `json:"severity"`
+	Message  string    `json:"message,omitempty"`
+	Resource store.Ref `json:"resource"`
+	Resolved time.Time `json:"resolved,omitzero"`
 }
 
 // Grouping: how long after a workload's change its ReplicaSets' and pods'
@@ -58,14 +80,16 @@ const (
 // kinds whose changes have others grouped under them.
 var parents = []string{"deployments", "statefulsets", "daemonsets", "cronjobs", "jobs"}
 
-// GET /api/clusters/{id}/changes?namespace=&kind=&actor=&risk=&op=&since=&until=&pods=&limit=&cursor=
+// GET /api/clusters/{id}/changes?namespace=&kind=&actor=&risk=&op=&since=&until=&pods=&q=&limit=&cursor=
 //
 // The Change log, newest first, a page at a time: each change with what it
 // caused grouped under it, and the gaps in the page's span. kind, actor,
 // risk and op take several, comma-separated; since and until are RFC 3339
 // times, or a span back from now ("1h", "7d"); pods=true lists the changes
 // to objects others control (pods, ReplicaSets, a CronJob's Jobs) as rows
-// too, rather than only under the change that caused them.
+// too, rather than only under the change that caused them. q picks changes
+// whose object, summary or actor contains it. A row whose object's health
+// got worse soon after says so (After).
 func listChanges(manager *clusters.Manager, live *collector.Set, cfg Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cluster, ok := findCluster(w, r, manager)
@@ -80,25 +104,12 @@ func listChanges(manager *clusters.Manager, live *collector.Set, cfg Config) htt
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
-		cq := store.ChangeQuery{
-			Cluster:   cluster.ID,
-			Namespace: q.Get("namespace"),
-			Resources: list(q.Get("kind")),
-			Actors:    list(q.Get("actor")),
-			Risk:      list(q.Get("risk")),
-			Ops:       list(q.Get("op")),
-			NoOwned:   q.Get("pods") != "true",
-			Cursor:    q.Get("cursor"),
-		}
-		var err error
-		if cq.Since, err = optionalTime(q.Get("since")); err != nil {
-			writeError(w, http.StatusBadRequest, "since must be an RFC 3339 time")
+		cq, err := changeQuery(cluster.ID, q)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if cq.Until, err = optionalTime(q.Get("until")); err != nil {
-			writeError(w, http.StatusBadRequest, "until must be an RFC 3339 time")
-			return
-		}
+		cq.Cursor = q.Get("cursor")
 		if n, ok := limitOf(q.Get("limit")); ok {
 			cq.Limit = n
 		}
@@ -138,6 +149,28 @@ func listChanges(manager *clusters.Manager, live *collector.Set, cfg Config) htt
 	}
 }
 
+// changeQuery reads the filters /changes and /changes/timeline share.
+func changeQuery(cluster string, q url.Values) (store.ChangeQuery, error) {
+	cq := store.ChangeQuery{
+		Cluster:   cluster,
+		Namespace: q.Get("namespace"),
+		Resources: list(q.Get("kind")),
+		Actors:    list(q.Get("actor")),
+		Risk:      list(q.Get("risk")),
+		Ops:       list(q.Get("op")),
+		NoOwned:   q.Get("pods") != "true",
+		Text:      strings.TrimSpace(q.Get("q")),
+	}
+	var err error
+	if cq.Since, err = optionalTime(q.Get("since")); err != nil {
+		return cq, errors.New("since must be an RFC 3339 time, or a span like 1h or 7d")
+	}
+	if cq.Until, err = optionalTime(q.Get("until")); err != nil {
+		return cq, errors.New("until must be an RFC 3339 time, or a span like 1h or 7d")
+	}
+	return cq, nil
+}
+
 // grouped makes rows of a page of changes: a workload's change gets the
 // changes to its ReplicaSets and pods that followed it, until its next
 // change or groupWindow, and those aren't rows of their own.
@@ -170,9 +203,195 @@ func grouped(r *http.Request, s store.Store, cluster string, items []store.Chang
 			}
 			row.MoreChildren = page.Next != ""
 		}
+		if c.Op == store.OpUpdated || c.Op == store.OpCreated {
+			after, err := worseAfter(r.Context(), s, cluster, c.Resource.UID, c.Seen, until[i])
+			if err != nil {
+				return nil, err
+			}
+			row.After = after
+		}
 		rows = append(rows, row)
 	}
 	return slices.DeleteFunc(rows, func(row changeRow) bool { return grouped[row.ID] }), nil
+}
+
+// worseAfter is the first time an object's health got worse in (from,
+// until], with the signal that made it so; nil if it didn't.
+func worseAfter(ctx context.Context, s store.Store, cluster, uid string, from, until time.Time) (*afterChange, error) {
+	ts, err := s.Transitions(ctx, store.TransitionQuery{Cluster: cluster, UID: uid, Since: from, Until: until, Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	rank := map[string]int{"healthy": 0, "unknown": 0, "degraded": 1, "failing": 2}
+	for _, t := range ts {
+		if rank[t.To] <= rank[t.From] || rank[t.To] == 0 {
+			continue
+		}
+		after := &afterChange{To: t.To, At: t.At}
+		for _, id := range t.Signals {
+			occ, err := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: cluster, Signal: id, Limit: 1})
+			if err != nil {
+				return nil, err
+			}
+			if len(occ) == 0 {
+				continue
+			}
+			o := occ[0]
+			sig := &afterSignal{ID: o.Signal, Type: o.Type, Severity: o.Severity, Message: o.Message, Resource: o.Resource, Resolved: o.Resolved}
+			// The worst signal names it: a critical one over a warning.
+			if after.Signal == nil || (sig.Severity == "critical" && after.Signal.Severity != "critical") {
+				after.Signal = sig
+			}
+		}
+		return after, nil
+	}
+	return nil, nil
+}
+
+// timelineAnswer is what GET /changes/timeline returns: how many changes
+// each kind of actor made in each stretch of the range, and the issues
+// that opened and the gaps in it.
+type timelineAnswer struct {
+	Stored bool `json:"stored"`
+	// From is the range's start, or when history began if that's later.
+	From         time.Time        `json:"from"`
+	HistorySince time.Time        `json:"historySince,omitzero"`
+	To           time.Time        `json:"to"`
+	Step         int64            `json:"step"` // a bucket's length, in seconds
+	Buckets      []timelineBucket `json:"buckets"`
+	Total        int              `json:"total"`
+	Issues       []timelineIssue  `json:"issues"`
+	Gaps         []store.Gap      `json:"gaps"`
+}
+
+type timelineBucket struct {
+	From       time.Time `json:"from"`
+	Person     int       `json:"person"`
+	Automation int       `json:"automation"`
+	Controller int       `json:"controller"`
+	Unknown    int       `json:"unknown"`
+}
+
+type timelineIssue struct {
+	Signal   string    `json:"signal"`
+	Type     string    `json:"type"`
+	Severity string    `json:"severity"`
+	Opened   time.Time `json:"opened"`
+	Resolved time.Time `json:"resolved,omitzero"`
+	Resource store.Ref `json:"resource"`
+	Message  string    `json:"message,omitempty"`
+}
+
+// timelineBuckets: about this many bars, each a round length.
+const timelineBuckets = 48
+
+var timelineSteps = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute,
+	30 * time.Minute, time.Hour, 2 * time.Hour, 3 * time.Hour, 4 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
+
+// timelineStep is the shortest round step that splits span into at most
+// timelineBuckets.
+func timelineStep(span time.Duration) time.Duration {
+	for _, s := range timelineSteps {
+		if span/s <= timelineBuckets {
+			return s
+		}
+	}
+	return span / timelineBuckets
+}
+
+// GET /api/clusters/{id}/changes/timeline?since=&until=&namespace=&kind=&actor=&risk=&pods=&q=
+//
+// The Changes page's chart: the changes /changes would list, counted by
+// actor class in about 48 buckets, with the issues that opened and the
+// gaps in the range. It starts when history began if since is earlier, or
+// with no since.
+func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cluster, ok := findCluster(w, r, manager)
+		if !ok {
+			return
+		}
+		out := timelineAnswer{Buckets: []timelineBucket{}, Issues: []timelineIssue{}, Gaps: []store.Gap{}}
+		out.Stored, _, _ = historyState(r, cfg, live, cluster.ID)
+		if !out.Stored {
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		cq, err := changeQuery(cluster.ID, r.URL.Query())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ctx := r.Context()
+		out.From, out.To = cq.Since, cq.Until
+		if out.To.IsZero() {
+			out.To = time.Now()
+		}
+		// The chart starts when history began, if that's later: a week's
+		// range over an hour of history would be one bar.
+		if rec, err := cfg.History.Cluster(ctx, cluster.ID); err == nil && !rec.Since.IsZero() {
+			out.HistorySince = rec.Since
+			if out.From.IsZero() || out.From.Before(rec.Since) {
+				out.From = rec.Since
+			}
+		}
+		if out.From.IsZero() {
+			out.From = out.To.Add(-24 * time.Hour)
+		}
+		if !out.From.Before(out.To) {
+			writeError(w, http.StatusBadRequest, "since must be before until")
+			return
+		}
+		out.From, out.To = out.From.UTC().Truncate(time.Millisecond), out.To.UTC().Truncate(time.Millisecond)
+		step := timelineStep(out.To.Sub(out.From))
+		out.Step = int64(step / time.Second)
+		cq.Since, cq.Until = out.From, out.To
+		counts, err := cfg.History.CountChanges(ctx, cq, step)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
+			return
+		}
+		for t := out.From; t.Before(out.To); t = t.Add(step) {
+			out.Buckets = append(out.Buckets, timelineBucket{From: t})
+		}
+		for _, c := range counts {
+			i := int(c.From.Sub(out.From) / step)
+			if i < 0 || i >= len(out.Buckets) {
+				continue
+			}
+			b := &out.Buckets[i]
+			switch c.Class {
+			case "person":
+				b.Person += c.N
+			case "automation":
+				b.Automation += c.N
+			case "controller":
+				b.Controller += c.N
+			default:
+				b.Unknown += c.N
+			}
+			out.Total += c.N
+		}
+		occ, err := cfg.History.Occurrences(ctx, store.OccurrenceQuery{Cluster: cluster.ID, Since: out.From, Limit: 1000})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
+			return
+		}
+		for _, o := range occ {
+			if o.Opened.Before(out.From) || o.Opened.After(out.To) || o.Severity == "info" {
+				continue
+			}
+			if cq.Namespace != "" && o.Resource.Namespace != cq.Namespace {
+				continue
+			}
+			out.Issues = append(out.Issues, timelineIssue{Signal: o.Signal, Type: o.Type, Severity: o.Severity,
+				Opened: o.Opened, Resolved: o.Resolved, Resource: o.Resource, Message: o.Message})
+		}
+		if gaps, err := cfg.History.Gaps(ctx, cluster.ID, out.From, out.To); err == nil {
+			out.Gaps = gaps
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
 }
 
 // historyState says whether there's history to read and whether this

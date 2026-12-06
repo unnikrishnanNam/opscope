@@ -194,3 +194,115 @@ func TestTheStreamSaysWhenChangesAreWritten(t *testing.T) {
 		t.Errorf("%+v", due)
 	}
 }
+
+func TestChangesSearch(t *testing.T) {
+	h := changesServer(t, changesHistory(t))
+	ids, _ := rowIDs(changesOf(t, h, "/api/clusters/lab/changes?q=WEB-CONFIG").Rows)
+	if !slices.Equal(ids, []string{"config"}) {
+		t.Errorf("by name: %v", ids)
+	}
+	ids, _ = rowIDs(changesOf(t, h, "/api/clusters/lab/changes?q=replicas+2").Rows)
+	if !slices.Equal(ids, []string{"scale"}) {
+		t.Errorf("by summary: %v", ids)
+	}
+}
+
+// The image change at 10:00 made the Deployment fail at 10:01, for a
+// signal; the scale at 10:30 was followed by it getting better.
+func TestChangesSayWhenHealthGotWorseAfter(t *testing.T) {
+	history := changesHistory(t)
+	err := history.Write(context.Background(), store.Batch{
+		Transitions: []store.Transition{
+			{Cluster: "lab", UID: "d1", From: "healthy", To: "failing", At: at(1), Signals: []string{"sig-1"}},
+			{Cluster: "lab", UID: "d1", From: "failing", To: "healthy", At: at(31)},
+		},
+		Occurrences: []store.Occurrence{{Cluster: "lab", Signal: "sig-1", Resource: ref("d1", "deployments", "web"),
+			Type: "replicas_unavailable", Severity: "critical", Opened: at(1), Count: 1, Message: "0 of 2 ready"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := changesServer(t, history)
+	for _, row := range changesOf(t, h, "/api/clusters/lab/changes").Rows {
+		switch row.ID {
+		case "image":
+			if row.After == nil || row.After.To != "failing" || !row.After.At.Equal(at(1)) ||
+				row.After.Signal == nil || row.After.Signal.ID != "sig-1" || row.After.Signal.Message != "0 of 2 ready" {
+				t.Errorf("image: %+v", row.After)
+			}
+		default:
+			if row.After != nil {
+				t.Errorf("%s: nothing got worse after it: %+v", row.ID, row.After)
+			}
+		}
+	}
+}
+
+func TestChangesTimeline(t *testing.T) {
+	history := changesHistory(t)
+	err := history.Write(context.Background(), store.Batch{Occurrences: []store.Occurrence{
+		{Cluster: "lab", Signal: "sig-1", Resource: ref("d1", "deployments", "web"), Type: "replicas_unavailable",
+			Severity: "critical", Opened: at(1), Count: 1},
+		{Cluster: "lab", Signal: "sig-2", Resource: ref("p1", "pods", "web-2-a"), Type: "info_only",
+			Severity: "info", Opened: at(2), Count: 1},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := changesServer(t, history)
+	from := at(0).UTC().Format(time.RFC3339)
+	until := at(48).UTC().Format(time.RFC3339)
+	rec := get(h, "/api/clusters/lab/changes/timeline?since="+from+"&until="+until)
+	var out timelineAnswer
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	// 48 minutes in one-minute buckets; the rows /changes lists (not the
+	// pods and ReplicaSet under them) at 10:00, 10:20 and 10:30.
+	if out.Step != 60 || len(out.Buckets) != 48 || out.Total != 3 || !out.HistorySince.Equal(at(-60)) {
+		t.Fatalf("step %d, %d buckets, total %d", out.Step, len(out.Buckets), out.Total)
+	}
+	for _, m := range []int{0, 20, 30} {
+		if b := out.Buckets[m]; b.Person != 1 || !b.From.Equal(at(m)) {
+			t.Errorf("bucket %d: %+v", m, b)
+		}
+	}
+	if len(out.Issues) != 1 || out.Issues[0].Signal != "sig-1" {
+		t.Errorf("issues, without info ones: %+v", out.Issues)
+	}
+	if len(out.Gaps) != 1 {
+		t.Errorf("gaps %+v", out.Gaps)
+	}
+
+	// The same filters as the list.
+	rec = get(h, "/api/clusters/lab/changes/timeline?since="+from+"&until="+until+"&kind=configmaps")
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Total != 1 || out.Buckets[20].Person != 1 {
+		t.Errorf("configmaps only: total %d", out.Total)
+	}
+	// With no since, from when history began, an hour before the changes.
+	rec = get(h, "/api/clusters/lab/changes/timeline")
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.From.Equal(at(-60)) || out.Total != 3 || len(out.Buckets) > timelineBuckets+1 {
+		t.Errorf("all of history: from %v, total %d, %d buckets", out.From, out.Total, len(out.Buckets))
+	}
+	// A week back starts when history began, an hour before the changes.
+	rec = get(h, "/api/clusters/lab/changes/timeline?since=7d")
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.From.Equal(at(-60)) {
+		t.Errorf("a week: from %v", out.From)
+	}
+	if rec := get(h, "/api/clusters/lab/changes/timeline?since="+until+"&until="+from); rec.Code != http.StatusBadRequest {
+		t.Errorf("since after until: %d", rec.Code)
+	}
+}
+
+func TestTimelineSteps(t *testing.T) {
+	for _, tc := range []struct{ span, want time.Duration }{
+		{time.Hour, 2 * time.Minute},
+		{24 * time.Hour, 30 * time.Minute},
+		{7 * 24 * time.Hour, 4 * time.Hour},
+		{30 * 24 * time.Hour, 24 * time.Hour},
+	} {
+		if got := timelineStep(tc.span); got != tc.want {
+			t.Errorf("%v: %v, want %v", tc.span, got, tc.want)
+		}
+	}
+}

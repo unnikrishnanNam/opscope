@@ -17,6 +17,11 @@ const controller = { class: "controller", managers: ["kube-controller-manager"],
 export function changeRows() {
   return [
     change("image", web, "updated", 4, "image web:1.4 → web:1.5", person("kubectl-set"), ["image"], {
+      after: {
+        to: "failing",
+        at: minutes(3),
+        signal: { id: "sig-web", type: "replicas_unavailable", severity: "critical", message: "0 of 3 replicas ready", resource: web },
+      },
       children: [
         change("rs", ref("replicasets", "ReplicaSet", "shop", "web-6f5d87fd6"), "created", 4, "created", controller, ["lifecycle"], { owner: web }),
         change("pod-1", ref("pods", "Pod", "shop", "web-6f5d87fd6-8r5p4"), "created", 4, "created", controller, ["lifecycle"], { owner: web }),
@@ -32,7 +37,13 @@ export function changeRows() {
     }, ["config"]),
     change("selector", ref("services", "Service", "shop", "web"), "updated", 31, "app web → webb", {
       class: "automation", managers: ["argocd-controller"], source: { tool: "argocd", name: "shop" },
-    }, ["selector", "routing"]),
+    }, ["selector", "routing"], {
+      after: {
+        to: "degraded",
+        at: minutes(30),
+        signal: { id: "sig-svc", type: "no_endpoints", severity: "warning", message: "no ready endpoints", resource: ref("services", "Service", "shop", "web"), resolved: minutes(20) },
+      },
+    }),
     change("between", ref("deployments", "Deployment", "shop", "worker"), "updated", 50, "replicas 3 → 2", person("kubectl"), ["replicas"], {
       between: { from: minutes(75), to: minutes(50) },
     }),
@@ -76,3 +87,31 @@ export const diffSample = [
   { path: "metadata.labels[app.kubernetes.io/version]", op: "remove", old: "1.4" },
   { path: "data.DB_PASSWORD", op: "change" },
 ];
+
+// timelineSample stands in for GET /changes/timeline: 24 hours in
+// half-hour buckets, a busy morning, a stop, and two issues.
+export function timelineSample() {
+  const step = 30 * 60_000;
+  const to = Math.floor(Date.now() / step) * step;
+  const from = to - 48 * step;
+  const busy = { 3: [1, 0, 2, 0], 9: [0, 1, 1, 0], 20: [0, 0, 3, 0], 30: [2, 0, 1, 0], 31: [1, 1, 0, 1], 38: [0, 0, 4, 0], 44: [1, 0, 0, 0], 46: [1, 1, 1, 0], 47: [2, 0, 3, 0] };
+  const buckets = Array.from({ length: 48 }, (_, i) => {
+    const [person, automation, controller, unknown] = busy[i] ?? [0, 0, 0, 0];
+    return { from: new Date(from + i * step).toISOString(), person, automation, controller, unknown };
+  });
+  const total = buckets.reduce((n, b) => n + b.person + b.automation + b.controller + b.unknown, 0);
+  const at = (i) => new Date(from + i * step + 5 * 60_000).toISOString();
+  return {
+    stored: true,
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    step: step / 1000,
+    buckets,
+    total,
+    issues: [
+      { signal: "sig-1", type: "crash_loop", severity: "critical", opened: at(31), resource: web, message: "Restarted 4 times" },
+      { signal: "sig-web", type: "replicas_unavailable", severity: "critical", opened: at(47), resource: web, message: "0 of 3 replicas ready" },
+    ],
+    gaps: [{ cluster: "kit", from: new Date(from + 40 * step).toISOString(), to: new Date(from + 43 * step).toISOString(), reason: "opscope_stopped" }],
+  };
+}

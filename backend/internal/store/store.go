@@ -41,6 +41,10 @@ type Store interface {
 
 	// Changes lists changes newest first, a page at a time.
 	Changes(ctx context.Context, q ChangeQuery) (Page[Change], error)
+	// CountChanges counts the changes q picks, by actor class, in buckets
+	// of step from q.Since (which must be set), oldest first. Buckets with
+	// none are left out; Cursor and Limit are ignored.
+	CountChanges(ctx context.Context, q ChangeQuery, step time.Duration) ([]Count, error)
 	// Change returns one change, with its diff.
 	Change(ctx context.Context, cluster, id string) (Change, error)
 
@@ -254,8 +258,19 @@ type ChangeQuery struct {
 	// owner is set): pods, ReplicaSets, a CronJob's Jobs. What a workload's
 	// change causes is listed under it instead.
 	NoOwned bool
-	Limit   int    // 0 means DefaultLimit; at most MaxLimit
-	Cursor  string // from the previous page's Next
+	// Text picks changes whose object's name, namespace or kind, summary or
+	// actor contains it, in any case.
+	Text   string
+	Limit  int    // 0 means DefaultLimit; at most MaxLimit
+	Cursor string // from the previous page's Next
+}
+
+// Count is how many changes one class of actor made in one bucket of
+// time, from From.
+type Count struct {
+	From  time.Time `json:"from"`
+	Class string    `json:"class"`
+	N     int       `json:"n"`
 }
 
 // Paging limits.
