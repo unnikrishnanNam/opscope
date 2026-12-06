@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-06):** in progress: C6 (history and last known good on detail pages) done; C7 (release) next.
+**Status (2026-12-06):** done: C0–C7, ready to release as v1.7.0 (the tag is pushed by the maintainer).
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -534,16 +534,16 @@ since they last worked.
 
 Goal: v1.7.0 is ready to tag.
 
-- [ ] The manifest's PVC and `Recreate`; upgrading from v1.6 with and without an existing
+- [x] The manifest's PVC and `Recreate`; upgrading from v1.6 with and without an existing
       `opscope-data` claim, on the scenario cluster
-- [ ] `docs/deployment.md`: storage and the PVC, Disk next to Memory, what is stored, retention
+- [x] `docs/deployment.md`: storage and the PVC, Disk next to Memory, what is stored, retention
       settings, history without login, Docker's volume; Upgrading
-- [ ] README features and screenshots; `CONTRIBUTING.md` (adding a noise rule, a manager, a risk
+- [x] README features and screenshots; `CONTRIBUTING.md` (adding a noise rule, a manager, a risk
       tag)
-- [ ] Bugs found on the way fixed, one commit each
-- [ ] Every check CI runs: `make test`, `go vet`, `gofmt`, the frontend build, `make docker-build`
-- [ ] Image tag in `deploy/kubernetes/opscope.yaml` and the manifest URLs set to v1.7.0
-- [ ] Status line, design record table, release notes drafted (the tag is pushed by the maintainer)
+- [x] Bugs found on the way fixed, one commit each (none in C7; see notes)
+- [x] Every check CI runs: `make test`, `go vet`, `gofmt`, the frontend build, `make docker-build`
+- [x] Image tag in `deploy/kubernetes/opscope.yaml` and the manifest URLs set to v1.7.0
+- [x] Status line, design record table, release notes drafted (the tag is pushed by the maintainer)
 
 ## Not in this release
 
@@ -992,3 +992,55 @@ Goal: v1.7.0 is ready to tag.
     changed-by line.
 - **Checked:** `go test ./...` (server and ledger also with `-race`), `go vet` (also for Linux),
   `gofmt`, the frontend's 177 tests and build.
+
+### C7: Release (2026-12-06)
+
+- **The manifest** gains the `opscope-data` claim (1 GiB, ReadWriteOnce, the default StorageClass)
+  mounted at `/data`, and `strategy: Recreate`. The comments say why, and how to run without the
+  claim (`emptyDir: {}`).
+- **Upgrading from v1.6 on the scenario cluster** (kind, Kubernetes v1.35.0, the local build loaded
+  as `opscope:dev`):
+  - **No claim before:** v1.6.0's manifest (the published image), then this one. The claim was made
+    and bound, the old pod stopped before the new one started, and `/api/health` said `ok`,
+    `volume`. Deleting the pod a minute later kept the history (the same `since`), with an
+    `opscope_stopped` gap for the replacement.
+  - **An `opscope-data` claim from before** (64Mi, as the old docs said, with a cluster saved in it
+    through v1.6.0's API): applying this manifest kept the claim and the saved cluster, and the
+    store came up `ok`. `kubectl apply` also tried to grow the claim to 1Gi; kind's `standard`
+    class can't resize, so it printed `only dynamically provisioned pvc can be resized…` for the
+    claim and exited non-zero, having applied the rest. Left as it is, and said in Upgrading:
+    leaving the claim out of the manifest would make every new install apply two files.
+  - **No default StorageClass:** the claim and the pod stayed `Pending` (`no storage class is set`;
+    `unbound immediate PersistentVolumeClaims`). `docs/deployment.md` quotes both and says how to
+    name a class or use an `emptyDir`.
+  - **Found:** on kind's local-path class the store sees the node's disk (977 GB), not the claim's
+    64Mi, since the volume is a folder on the node. The 80% cap then protects the node, not the
+    claim. Storage says so, and suggests `OPSCOPE_HISTORY_MAX_BYTES` for such classes.
+- **`docs/deployment.md`:**
+  - **Storage, a new section:** what is stored (and never), how much disk with C3's numbers, the
+    retention table, the size cap, no default StorageClass, Docker's volume.
+  - **Memory:** the store's 20 MiB and the Change log's index.
+  - **History without login,** in Giving people access.
+  - **Upgrading from v1.6,** and Uninstalling deleting the history with the namespace.
+  - **Removed:** "Keeping clusters added in the UI", which the manifest now does.
+- **README:** the Change log, the History tab and "Diff vs last known good" in the features;
+  Issues carrying on across restarts; `g i`, `g h` and `5` in the shortcuts; history without login
+  and the keyed hashes in Security; and two screenshots, the Changes page and "Diff vs last known
+  good", light and dark.
+- **Screenshots:** taken with a small script driving headless Chrome over its DevTools protocol
+  (1440 × 900 at 2×, scaled to 1600 × 1000), from a build stamped v1.7.0, on the scenario cluster
+  as `lab`. The scenarios ran, shop's newest version became its last known good, then a patch set
+  a missing image and `Recreate`.
+- **CONTRIBUTING:** `internal/changes/` in the layout, and how to add a noise rule, a field manager
+  or a risk tag, with `record.sh` for new recorded cases.
+- **Version:** the manifest's image, the manifest URLs in the README and `docs/deployment.md`, the
+  image tag table and the bug report placeholder say v1.7.0; `check-manifest-tag.sh v1.7.0`
+  passes. The record is in the design records table.
+- **Checks:** `make test` (Go and 177 frontend tests), `go vet` (also for Linux), `gofmt`,
+  `go test -race ./...`, `npm ci` and the frontend build, `make docker-build` (whose image answers
+  `/api/health` with v1.7.0 and a store on its volume).
+- **Bugs:** none found in C7. The ones found while building are in each phase's notes, fixed in
+  that phase.
+- **Release notes** drafted for the maintainer: what's new, upgrading (the volume and its
+  StorageClass, an existing claim, no new permissions, what's stored, disk, memory, history without
+  login), and notes.

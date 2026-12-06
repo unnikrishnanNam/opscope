@@ -12,7 +12,8 @@ https://github.com/user-attachments/assets/68c13ac5-ac03-4cff-af9e-cf6c682194e9
 *A 48-second tour of Opscope and its command palette.*
 
 Opscope answers the everyday questions about a cluster in a browser: is anything unhealthy, why is
-this pod restarting, what does this Service route to, what did that job log. It shows nodes,
+this pod restarting, what changed before it broke, what does this Service route to, what did that
+job log. It shows nodes,
 workloads, configuration, networking, events, logs and live resource usage, across as many clusters
 as you connect, and finds any of it from one search box.
 
@@ -53,19 +54,32 @@ machine or inside the cluster it shows.
   ready, certificates about to expire, and more. Each issue says what it was read from: the fields,
   the events, and for a crashing container, what its log showed (a few lines read and matched,
   never kept). A workload's pods with the same problem are one row; the overview's counts link
-  here, filtered; issues that clear stay listed for an hour. Each object's health shows on its
-  page and on the map. Issues are kept in memory, so they start again when Opscope restarts.
+  here, filtered; issues that clear stay listed, as far back as history goes. Each object's health
+  shows on its page and on the map. An issue still open after a restart carries on as the same
+  issue.
+- **Change log:** every change to the cluster, newest first: what changed ("memory limit 512Mi →
+  256Mi", "image web:1.4 → web:1.5", "key LOG_LEVEL changed"), on which object, who made it (a
+  person with kubectl, Helm, Argo CD, Flux or a controller, read from the object's own
+  `managedFields`, with the release or app it came from), and tags that say what kind of change it
+  was (image, resources, config, selector, …). A rollout is one row that opens to its diff and
+  the ReplicaSets and pods it made, including what each container started with. Filters for kind,
+  actor, tag and time, live as changes happen. Changes made while Opscope was stopped are shown
+  "between" its stop and restart, never silently missed. Kept in an embedded database in `/data`,
+  14 days by default ([storage](docs/deployment.md#storage)).
 - **Detail pages:** an object's health and its issues first, then a summary, containers,
-  conditions, events and YAML for every object, links to
+  conditions, events and YAML for every object; a History tab with its versions, its health
+  alongside, and any two versions side by side; "changed 12 min ago by helm"; and on a failing
+  workload, **Diff vs last known good**: what changed since the newest version that ran healthy
+  for five minutes. Links to
   owners and nodes, what uses a ConfigMap, Secret or ServiceAccount, a Deployment's revisions, the
   endpoints behind a Service and whether each is ready, and pod logs with the previous run and live
   follow. Links to objects that don't exist say so.
 - **Live usage:** CPU and memory per node and pod from metrics-server, with the last 15 minutes as
   a trend.
 - **Command palette:** press ⌘K (Ctrl+K) to jump to any page, object, namespace or cluster, to ask
-  what uses an object ("pods using db-creds") or what runs on a node, to open the issues of a
-  namespace or the critical ones, and to run what the current page offers, such as copying a
-  read-only kubectl command.
+  what uses an object ("pods using db-creds") or what runs on a node, to open the issues or the
+  changes of a namespace, and to run what the current page offers, such as a diff against the last
+  known good or copying a read-only kubectl command.
 - **Keyboard shortcuts** for pages and tabs, listed in the app with `?`.
 - **Multiple clusters:** connect clusters from kubeconfig files, the pod's service account, or the
   UI, and switch between them.
@@ -98,7 +112,7 @@ clusters, and cleaning up.
 In the cluster Opscope should show:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/opscope.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
 ```
 
 ```bash
@@ -106,8 +120,8 @@ kubectl -n opscope port-forward svc/opscope 8080:80
 ```
 
 Open http://localhost:8080. Before others use it, read [Deploying Opscope](docs/deployment.md): it
-covers the optional Secret and volume usage roles, giving people access safely, keeping clusters
-added in the UI, running with Docker on a server, upgrading and uninstalling.
+covers the 1 GiB volume for history and what's kept there, the optional Secret and volume usage
+roles, giving people access safely, running with Docker on a server, upgrading and uninstalling.
 
 ### Work on the code
 
@@ -144,7 +158,7 @@ Press ⌘K (Ctrl+K on Windows and Linux), or the search box in the top bar, and 
 - a namespace, another cluster ("switch to"), or the theme
 - what the current page offers: open a tab, copy the name, the YAML or a kubectl command (`get`,
   `describe`, `logs`; read-only commands only), follow logs, go to the owner or the node, show the
-  object in the topology
+  object in the topology, diff a failing workload against its last known good
 
 Enter runs the highlighted command, ⌘/Ctrl+Enter opens a link in a new tab, and Escape clears the
 search, then closes the palette. Recently used commands come first when nothing is typed.
@@ -152,9 +166,9 @@ search, then closes the palette. Recently used commands come first when nothing 
 | Keys                         | Action                                                |
 | ---------------------------- | ----------------------------------------------------- |
 | `g` then `o` `n` `p` `d` `s` | Overview, Nodes, Pods, Deployments, Services          |
-| `g` then `t`                 | Topology                                              |
+| `g` then `t` `i` `h`         | Topology, Issues, Changes                             |
 | `g` then `c`                 | Manage clusters                                       |
-| `1` `2` `3` `4`              | An object's Summary, YAML, Events and Logs tabs       |
+| `1` `2` `3` `4` `5`          | An object's Summary, YAML, Events, Logs and History tabs |
 | `/`                          | Filter the current list                               |
 | `?`                          | Every shortcut available on the current page          |
 
@@ -164,13 +178,16 @@ Shortcuts are ignored while you type in a field.
 
 - **Read-only access.** Opscope uses only `get`, `list` and `watch`, and the Kubernetes manifests
   grant nothing more. See [Permissions](docs/deployment.md#permissions).
-- **No login.** Anyone who can open Opscope can read everything it can read. Keep it on
-  `127.0.0.1`, reach it through `kubectl port-forward` in a cluster, or put an authenticating proxy
-  in front of it. See [Giving people access](docs/deployment.md#giving-people-access).
+- **No login.** Anyone who can open Opscope can read everything it can read, and with the Change
+  log, what changed and when for as long as history is kept. Keep it on `127.0.0.1`, reach it
+  through `kubectl port-forward` in a cluster, or put an authenticating proxy in front of it. See
+  [Giving people access](docs/deployment.md#giving-people-access).
 - **Secrets** are listed by key name only. A value is fetched only when you choose "Reveal" on one
   key, is never cached (the live copy drops values as each Secret arrives), and never appears in
   the YAML view. Reading Secrets in a cluster needs a
-  separate, optional role.
+  separate, optional role. The history keeps a Secret's or ConfigMap's key names and a keyed hash
+  of each value, to say which keys changed: never a value
+  ([what is stored](docs/deployment.md#what-is-stored)).
 - **Volume usage** is off by default. It needs `get` on `nodes/proxy`, which reaches the kubelet's
   whole API, so it's turned on deliberately, with a setting and a separate, optional role. See
   [Volume usage](docs/deployment.md#volume-usage).
@@ -196,6 +213,8 @@ Shortcuts are ignored while you type in a field.
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/topology-dark.png"><img src="docs/screenshots/topology-light.png" alt="The Topology map of a namespace: a GatewayClass, Gateway and HTTPRoutes sending traffic to Services, which select the pods of their Deployments"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/topology-object-dark.png"><img src="docs/screenshots/topology-object-light.png" alt="The Topology map of a namespace with its failing and degraded cards marked, and a failing Deployment selected: its panel says it's failing, lists its three issues, links to its page and to the pod it owns, and says which field each connection was read from"></picture> |
 | **Issues** | **A failing Deployment's page** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issues-dark.png"><img src="docs/screenshots/issues-light.png" alt="The Issues page of a namespace, worst first: a crash loop open to show what it was read from, with its log showing connection refused, then a route to a missing Service, a Service with no ready endpoints, an image that can't be pulled and more"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issue-detail-dark.png"><img src="docs/screenshots/issue-detail-light.png" alt="A Deployment's detail page marked Failing, with its two issues first: its rollout stopped, and no replica is ready"></picture> |
+| **Changes** | **Diff vs last known good** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.png"><img src="docs/screenshots/changes-light.png" alt="The Changes page of a namespace, newest first: a Deployment's image changed by kubectl-patch, open to its diff and the ReplicaSet and pods its rollout made"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png"><img src="docs/screenshots/history-light.png" alt="A failing Deployment's History tab: its last known good version beside the current one, side by side as YAML with the strategy and image lines changed, and its versions below with their changes and health"></picture> |
 | **PersistentVolumeClaims** | **A claim's detail page** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/claims-dark.png"><img src="docs/screenshots/claims-light.png" alt="The PersistentVolumeClaims list, with status, volume, capacity, how full each volume is, and claims that are pending"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/claim-dark.png"><img src="docs/screenshots/claim-light.png" alt="A nearly full claim's detail page: its volume and StorageClass, used and free space, and the pod that uses it"></picture> |
 
@@ -204,7 +223,7 @@ Shortcuts are ignored while you type in a field.
 | Document                                     | Contents                                                              |
 | -------------------------------------------- | --------------------------------------------------------------------- |
 | [Running Opscope on your machine](docs/local.md) | Trying Opscope with Docker: adding clusters, kubeconfig files, kind |
-| [Deploying Opscope](docs/deployment.md)      | Running it for a team: installing, permissions, access, configuration, upgrading, uninstalling |
+| [Deploying Opscope](docs/deployment.md)      | Running it for a team: installing, storage, permissions, access, configuration, upgrading, uninstalling |
 | [HTTP API](docs/api.md)                      | The JSON API behind the UI                                            |
 | [Contributing](CONTRIBUTING.md)              | Development setup, project layout, tests, code style, releases       |
 | [Design records](docs/design/)               | How and why Opscope was built, feature by feature                    |

@@ -15,6 +15,7 @@ describe how Opscope got there.
 | [live-data.md](live-data.md)              | Live data: a watch cache per cluster, the event bus, pages that update as the cluster changes | v1.4.0   |
 | [topology.md](topology.md)                | Topology: a graph per cluster of how objects connect, detail pages' links from it, the Topology page and graph search | v1.5.0   |
 | [issues.md](issues.md)                    | Issues: signals and health from the Signal engine, the Issues page, health on detail pages and the map; pages for ServiceAccounts, ReplicaSets and EndpointSlices | v1.6.0   |
+| [change-log.md](change-log.md)            | The Change log: the history store (embedded SQLite), every change with its diff, actor and risk tags, health and issues kept across restarts, last known good, the Changes page and the History tab | v1.7.0   |
 
 ## When to write one
 

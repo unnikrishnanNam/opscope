@@ -9,9 +9,9 @@ Opscope ships as one container image that serves both the web UI and its API.
 
 - [Before you start](#before-you-start)
 - [Install in a cluster](#install-in-a-cluster)
+- [Storage](#storage)
 - [Permissions](#permissions)
 - [Giving people access](#giving-people-access)
-- [Keeping clusters added in the UI](#keeping-clusters-added-in-the-ui)
 - [Run with Docker on a server](#run-with-docker-on-a-server)
 - [Configuration](#configuration)
 - [Upgrading](#upgrading)
@@ -23,6 +23,8 @@ You need:
 
 - A Kubernetes cluster whose API server Opscope can reach, and a service account or kubeconfig that
   can `get`, `list` and `watch` the resources it shows (see [Permissions](#permissions)).
+- In the cluster: a default StorageClass, for the 1 GiB volume that keeps Opscope's history (see
+  [Storage](#storage)). Most clusters have one; without it, Opscope can run without the volume.
 - Optional: [metrics-server](https://github.com/kubernetes-sigs/metrics-server), for CPU and memory
   usage. Without it, the usage columns and charts explain that it's missing.
 - Optional: [Gateway API](https://gateway-api.sigs.k8s.io/) (`gateway.networking.k8s.io/v1`), for
@@ -46,7 +48,7 @@ cluster it runs in, using its own service account:
 
 | File                  | Creates                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------ |
-| `opscope.yaml`        | The `opscope` namespace, a service account, a read-only ClusterRole and its binding, the Deployment and a ClusterIP Service |
+| `opscope.yaml`        | The `opscope` namespace, a service account, a read-only ClusterRole and its binding, a PersistentVolumeClaim for history, the Deployment and a ClusterIP Service |
 | `secrets-access.yaml` | Optional: a second ClusterRole that allows reading Secrets (see [Secret access](#secret-access)) |
 | `volume-usage.yaml`   | Optional: a ClusterRole that allows reading volume usage from the kubelets (see [Volume usage](#volume-usage)) |
 
@@ -54,7 +56,7 @@ The manifests in each release tag use that release's published image, so you can
 straight from GitHub:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/opscope.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
 ```
 
 From a clone of the repository, apply `deploy/kubernetes/opscope.yaml` the same way. Apply the file,
@@ -85,9 +87,10 @@ kubectl -n opscope logs deployment/opscope
 ### How the pod runs
 
 - As a non-root user, with a read-only root filesystem, no Linux capabilities and the default
-  seccomp profile. It writes only to `/data`.
-- Liveness and readiness probes use `/api/health`.
-- One replica: usage history is kept in memory, so one copy keeps it consistent.
+  seccomp profile. It writes only to `/data`, the `opscope-data` volume (see [Storage](#storage)).
+- Liveness and readiness probes use `/api/health`, which also says how the history store is doing.
+- One replica, replaced with `strategy: Recreate`: the old pod stops before the new one starts,
+  since the volume can be mounted by one node at a time and the history has one writer.
 - Requests 20m CPU and 64 MiB of memory, with a 256 MiB memory limit, and `GOMEMLIMIT` set just
   under it (see [Memory](#memory)).
 - On `SIGTERM`, Opscope stops accepting connections and gives running requests up to 10 seconds to
@@ -118,10 +121,11 @@ ReplicaSets, EndpointSlices and ServiceAccounts were added for the topology, and
 v1.6. The topology's graph of how objects connect adds about 2.7 MiB per 1,000 objects of
 every kind but Events and Namespaces; it shares the objects with the copy above. The signals
 behind the health of each object add under 1 MiB per 1,000 pods (measured with a tenth of them
-crash-looping), also sharing the objects; they're kept in memory, so they start again when
-Opscope restarts.
+crash-looping), also sharing the objects. The Change log remembers each object's latest version
+number and a hash of it: about 3 MiB per 10,000 objects.
 
-On top of that copy and the graph, the process needs about 25 MiB. Go's garbage collector also lets memory grow
+On top of that copy and the graph, the process needs about 25 MiB, and the history store about
+20 MiB more (its page cache, measured with 100 MB of history). Go's garbage collector also lets memory grow
 to about twice what Opscope holds before it cleans up, unless `GOMEMLIMIT` tells it to work harder
 near a limit. The manifest sets it to 230 MiB, under its 256 MiB limit.
 
@@ -146,6 +150,71 @@ keeps no copy and uses 30–40 MiB, whatever the size of the cluster.
 
 With Docker, there's no limit unless you set one. If you do (`--memory 512m`), set `GOMEMLIMIT`
 about 10% under it (`-e GOMEMLIMIT=460MiB`).
+
+## Storage
+
+Opscope keeps two things in `/data`: the clusters added in its UI, and its **history**, the
+Change log, one SQLite file (`opscope.db`). The manifest mounts a PersistentVolumeClaim there,
+`opscope-data`, 1 GiB, so both survive the pod being replaced. `/api/health` says where the history
+is, how big it is, and whether `/data` outlives the pod (`persistence`: `volume`, or `empty_dir`
+and `container` when it doesn't, which the log warns about at startup).
+
+### What is stored
+
+- Every change Opscope sees to the objects it reads: which fields changed, from what to what, who
+  made it (a program, from the object's `managedFields`: `kubectl`, `helm`, never a person's
+  name), and its tags; and each object's versions, as Opscope's cache keeps them (statuses left
+  out).
+- Health changes and the issues the Issues feed opened and resolved.
+- For ConfigMaps, and for Secrets with [Secret access](#secret-access): key names, and a keyed hash
+  of each value (HMAC-SHA256, with a key Opscope makes once and keeps in `/data/hash.key`), so the
+  history can say "key `LOG_LEVEL` changed". **Never a Secret's or ConfigMap's value.** Without
+  Secret access, Secrets aren't read at all.
+- Never log lines.
+
+### How much disk
+
+Most of the history is pods: each one created and deleted adds about 11 KB. Changes to workloads
+and the rest are small.
+
+| Retention (defaults)                                  | Kept      |
+| ----------------------------------------------------- | --------- |
+| Changes and versions of everything but pods          | 14 days (`OPSCOPE_HISTORY_DAYS`) |
+| Pods' changes, and what containers started with      | 3 days    |
+| Health changes, issues, and gaps in what Opscope saw | 30 days   |
+
+Roughly: a cluster that replaces 1,000 pods a day settles around 35 MB; one with a CronJob that
+starts five pods a minute (7,200 a day), around 230 MB. 1 GiB holds about 10,000 pod replacements
+a day. A workload's last known good version is kept however old it is, until a newer one replaces
+it.
+
+The history never fills its volume: once it reaches 80% of the volume's filesystem, the oldest
+rows go first, and `/api/health` says so (`retained.bySize`). Set `OPSCOPE_HISTORY_MAX_BYTES`
+(such as `500Mi`) for a cap of your own. Some storage classes (local-path, hostPath) give a folder
+on the node rather than a volume of the claim's size; there the 80% is of the node's disk, so set
+`OPSCOPE_HISTORY_MAX_BYTES`.
+
+### Without a default StorageClass
+
+The claim and the pod then stay `Pending`. `kubectl -n opscope get pvc` shows `Pending`, and the
+claim's events say `no storage class is set`. Either name a class in the claim
+(`storageClassName: <class>` in its `spec`), or run without the volume: in the Deployment, replace
+the `data` volume with
+
+```yaml
+volumes:
+  - name: data
+    emptyDir: {}
+```
+
+Opscope then works as before, but its history and saved clusters last only until the pod is
+replaced, and the Changes page says how far back history goes. `OPSCOPE_STORE=off` keeps no history
+at all.
+
+### With Docker
+
+Keep `/data` on a named volume (`-v opscope-data:/data`). Without one, Docker makes an anonymous
+volume for it, which goes when the container is removed.
 
 ## Permissions
 
@@ -223,13 +292,13 @@ warn about certificates expiring within 30 days.
 pod can read every Secret in the cluster, and so can anyone who can reach Opscope. To grant it:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/secrets-access.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml
 ```
 
 To remove it again:
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/secrets-access.yaml
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml
 ```
 
 The Secrets pages then say that this user isn't allowed to read them.
@@ -291,7 +360,9 @@ To turn it off, remove the setting, and delete `volume-usage.yaml` the same way 
 ## Giving people access
 
 **Opscope has no login.** Anyone who can open it can read everything it can read, in every cluster
-it knows, and can add or remove clusters in its UI. That is why:
+it knows, and can add or remove clusters in its UI. With the Change log, that includes **what
+changed and when, for as long as history is kept** (14 days by default), not only what is there
+now. That is why:
 
 - the Docker examples publish the port on `127.0.0.1` only;
 - the Kubernetes Service is `ClusterIP`, reached with `kubectl port-forward`.
@@ -314,44 +385,14 @@ sooner than that; nginx is told not to buffer it, and other proxies' defaults ar
 If the connection can't be kept, pages fall back to asking every 10 seconds, and the top bar says
 **Reconnecting**.
 
-## Keeping clusters added in the UI
-
-Other clusters can be added in the UI of an in-cluster Opscope too. They are saved in `/data`, which
-the manifest mounts as an `emptyDir`, so they are lost when the pod is replaced. To keep them, use a
-PersistentVolumeClaim:
-
-```yaml
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: opscope-data
-  namespace: opscope
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 64Mi # saved clusters are a few KB each; some storage classes round this up
-```
-
-and replace the `data` volume in the Deployment:
-
-```yaml
-volumes:
-  - name: data
-    persistentVolumeClaim:
-      claimName: opscope-data
-```
-
-The pod's `fsGroup` makes the volume writable for Opscope's user.
-
 ## Run with Docker on a server
 
 Each release is published to the GitHub Container Registry for `linux/amd64` and `linux/arm64`:
 
 | Tag       | Points to                                         |
 | --------- | ------------------------------------------------- |
-| `v1.6.0`  | That release, never moved                         |
-| `1.6`     | The latest release of that minor version          |
+| `v1.7.0`  | That release, never moved                         |
+| `1.7`     | The latest release of that minor version          |
 | `latest`  | The latest release (pre-releases are never tagged `latest`) |
 
 On a server, pin a version tag, so that a restart never upgrades Opscope by surprise. The commands
@@ -361,7 +402,7 @@ Opscope a kubeconfig file at startup, and reaching a cluster from the container.
 
 - Keep the port on `127.0.0.1`, and put an authenticating proxy on the same server in front of it
   (see [Giving people access](#giving-people-access)).
-- Keep the `opscope-data` volume: it holds the clusters added in the UI.
+- Keep the `opscope-data` volume: it holds the clusters added in the UI and the history.
 - Add `--restart unless-stopped` instead of `--rm`, so Opscope comes back after a reboot.
 
 ## Configuration
@@ -395,9 +436,19 @@ only the chosen context with its cluster and credentials.
 
 - **In a cluster:** apply the manifests from the new release's tag (including any optional roles
   you use), or change the image tag in the Deployment.
-- **Docker:** pull and run the new tag. Saved clusters in the `opscope-data` volume are kept.
+- **Docker:** pull and run the new tag. Saved clusters and the history in the `opscope-data`
+  volume are kept.
 
-Usage history is kept in memory and starts empty after a restart. Each release's notes on
+**From v1.6 to v1.7,** applying `opscope.yaml` adds the `opscope-data` claim and moves `/data` onto
+it, and the Deployment changes to `strategy: Recreate`. Clusters saved in the old `emptyDir` are
+lost with the old pod, as they were whenever it was replaced: add them again. If you already made
+an `opscope-data` claim for saved clusters, as earlier releases' docs said, it's used as it is and
+its clusters are kept. `kubectl apply` then also tries to grow it to 1 GiB: a storage class that
+can't resize claims refuses, and `kubectl` prints an error for the claim (and exits non-zero), but
+applies everything else. A small claim works; the oldest history goes first when it's 80% full.
+
+History starts when v1.7 first runs: there's nothing from before. CPU and memory usage history is
+still kept in memory and starts empty after a restart. Each release's notes on
 [GitHub](https://github.com/unnikrishnanNam/opscope/releases) say whether anything else changes.
 
 ## Uninstalling
@@ -405,15 +456,15 @@ Usage history is kept in memory and starts empty after a restart. Each release's
 **In a cluster,** delete the optional roles you applied, then `opscope.yaml`:
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/secrets-access.yaml --ignore-not-found
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml --ignore-not-found
 ```
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.6.0/deploy/kubernetes/opscope.yaml
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
 ```
 
 Do the same for `volume-usage.yaml` if you applied it. Deleting `opscope.yaml` deletes the
-`opscope` namespace, and with it a PersistentVolumeClaim for saved clusters, if you added one.
+`opscope` namespace, and with it the `opscope-data` claim: the saved clusters and the history.
 
 **With Docker,** stop the container, then remove the clusters it saved:
 

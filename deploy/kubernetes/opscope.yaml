@@ -78,6 +78,23 @@ subjects:
     name: opscope
     namespace: opscope
 ---
+# Where Opscope keeps the clusters added in the UI and its history (the
+# Change log). An existing claim of this name, made for saved clusters as
+# older releases' docs said, is used as it is. The cluster needs a default
+# StorageClass; without one the claim and the pod stay Pending: see
+# "Storage" in docs/deployment.md, which says how much a cluster needs and
+# how to do without (history then lasts until the pod is replaced).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opscope-data
+  namespace: opscope
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -86,7 +103,13 @@ metadata:
   labels:
     app: opscope
 spec:
-  replicas: 1 # usage history is kept in memory, so one copy keeps it consistent
+  # One copy: history is one SQLite file with one writer, and usage history
+  # is kept in memory.
+  replicas: 1
+  # The old pod stops before the new one starts: the volume can be mounted
+  # by one node at a time (ReadWriteOnce), and the store by one process.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: opscope
@@ -105,10 +128,10 @@ spec:
           type: RuntimeDefault
       containers:
         - name: opscope
-          # The published image (amd64 and arm64), built from the v1.6.0 tag.
+          # The published image (amd64 and arm64), built from the v1.7.0 tag.
           # To run a local build instead, use image: opscope:dev and, for kind:
           #   make docker-build && kind load docker-image opscope:dev --name <cluster>
-          image: ghcr.io/unnikrishnannam/opscope:v1.6.0
+          image: ghcr.io/unnikrishnannam/opscope:v1.7.0
           imagePullPolicy: IfNotPresent
           env:
             - name: OPSCOPE_IN_CLUSTER
@@ -155,10 +178,12 @@ spec:
             - name: data
               mountPath: /data
       volumes:
-        # Clusters added in the UI are saved here. An emptyDir is wiped when the
-        # pod is replaced; use a PersistentVolumeClaim to keep them.
+        # Clusters added in the UI and the history are kept here. To run
+        # without a claim, use emptyDir: {} instead: both are then lost when
+        # the pod is replaced.
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: opscope-data
 ---
 apiVersion: v1
 kind: Service
