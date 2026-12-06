@@ -60,7 +60,7 @@ func TestRecordedChanges(t *testing.T) {
 		// The manifest applied still had 256Mi, so the apply also undid the
 		// edit before it.
 		{"kubectl-apply", "deployments", changes.ClassPerson, []string{"kubectl-client-side-apply"}, nil,
-			[]string{"resources", "env"}, "env LOG_LEVEL changed, memory limit 128Mi → 256Mi",
+			[]string{"resources", "env"}, "memory limit 128Mi → 256Mi, env LOG_LEVEL changed",
 			[]string{"spec.template.spec.containers[web].env[LOG_LEVEL].value", "spec.template.spec.containers[web].resources.limits.memory"}},
 		{"kubectl-set-image", "deployments", changes.ClassPerson, []string{"kubectl-set"}, nil,
 			[]string{"image"}, "image nginx:1.27.0 → nginx:1.27.1",

@@ -68,11 +68,15 @@ func TestSummaries(t *testing.T) {
 			"env A and B changed"},
 		{"deployments", `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"r.io/a/web:1","resources":{"limits":{"memory":"1Gi"}}}]}}}}`,
 			`{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"r.io/a/web:2","resources":{"limits":{"memory":"2Gi","cpu":"1"}},"readinessProbe":{"httpGet":{"path":"/"}}}]}}}}`,
-			"image web:1 → web:2, readiness probe added and 2 more changes"},
+			"image web:1 → web:2, cpu limit 1 added and 2 more changes"},
 		{"deployments", `{"spec":{"template":{"spec":{"containers":[{"name":"web"}]}}}}`,
 			`{"spec":{"template":{"spec":{"containers":[{"name":"web"},{"name":"proxy"}]}}}}`, "container proxy added"},
 		{"deployments", `{"spec":{"minReadySeconds":0}}`, `{"spec":{"minReadySeconds":10}}`, "minReadySeconds 0 → 10"},
 		{"deployments", `{"metadata":{"labels":{"a":"1"}}}`, `{"metadata":{"labels":{"a":"2","b":"1"}}}`, "label a changed, b added"},
+		// The image first, though "strategy" comes before "template".
+		{"deployments", `{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":"25%"}},"template":{"spec":{"containers":[{"name":"web","image":"web:1"}]}}}}`,
+			`{"spec":{"strategy":{"type":"Recreate"},"template":{"spec":{"containers":[{"name":"web","image":"web:2"}]}}}}`,
+			"image web:1 → web:2, maxSurge 25% removed and 1 more change"},
 		// Argo CD's tracking annotation comes along; the selector is the news.
 		{"services", `{"metadata":{"name":"shop"},"spec":{"selector":{"app":"shop"}}}`,
 			`{"metadata":{"name":"shop","annotations":{"argocd.argoproj.io/tracking-id":"x"}},"spec":{"selector":{"app":"shopp"}}}`,

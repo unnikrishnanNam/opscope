@@ -1,4 +1,5 @@
 import { Link, useLocation, useOutletContext, useParams, useSearchParams } from "react-router";
+import Button from "../components/Button.jsx";
 import { useApi } from "../api.js";
 import { useCommands } from "../commands/registry.jsx";
 import { age, size } from "../format.js";
@@ -21,6 +22,8 @@ import { UsageBar, VolumeUsageNote } from "../components/Usage.jsx";
 import Tabs from "../components/Tabs.jsx";
 import { UNMEASURED_TEXT, USAGE_OFF, VOLUME_USAGE_NOTES, inodesText, spaceText, usageByClaim } from "../volumeUsage.js";
 import { detailCommands } from "./detailCommands.js";
+import HistoryTab from "./HistoryTab.jsx";
+import { historyLink, lastChangeText } from "./historyRequest.js";
 import "./ResourceDetail.css";
 
 const REFRESH_MS = 10_000;
@@ -48,6 +51,14 @@ export default function ResourceDetail({ page }) {
     live: "issues",
   });
   const openSignals = (health.data?.signals ?? []).filter((s) => s.state !== "resolved");
+  // Its history: versions, who changed it last, its last known good. Read
+  // again when the ledger writes a change (live "changes").
+  const historyQuery = new URLSearchParams(healthQuery);
+  if (searchParams.get("uid")) historyQuery.set("uid", searchParams.get("uid"));
+  const history = useApi(reachable ? `/clusters/${cluster.id}/history?${historyQuery}` : null, {
+    refreshMs: REFRESH_MS,
+    live: "changes",
+  });
 
   function openTab(next) {
     const params = new URLSearchParams(searchParams);
@@ -63,15 +74,22 @@ export default function ResourceDetail({ page }) {
     { value: "events", label: "Events", count: d?.events.length, shortcut: "3" },
   ];
   if (page.resource === "pods") tabs.push({ value: "logs", label: "Logs", shortcut: "4" });
+  // History keeps 5 on every page, so each tab has one key everywhere.
+  tabs.push({ value: "history", label: "History", shortcut: "5" });
 
   const status = d?.fields.find((f) => f.label === "Status")?.value;
+  const search = nsQuery(useLocation().search);
+  const self = detailPath(cluster.id, page.resource, namespace, name);
+  const lkgLink = diffVsLastKnownGood(page, health.data?.health, history.data, cluster.id, self, search);
+  // The header is about the object there is now: not an earlier one's
+  // history (?uid=).
+  const lastChange = searchParams.get("uid") ? null : history.data?.lastChange;
 
   // The palette's "This page" commands: other tabs, copies, related pages.
-  const search = nsQuery(useLocation().search);
   useCommands(
     "detail",
-    d ? detailCommands({ d, page, clusterId: cluster.id, tab, tabs, openTab, search }) : [],
-    [d, page, cluster.id, tab, search],
+    d ? detailCommands({ d, page, clusterId: cluster.id, tab, tabs, openTab, search, lkgLink }) : [],
+    [d, page, cluster.id, tab, search, lkgLink],
   );
 
   return (
@@ -106,7 +124,26 @@ export default function ResourceDetail({ page }) {
               </>
             )}
             {d && <span title={new Date(d.created).toLocaleString()}>created {age(d.created)} ago</span>}
+            {lastChange && lastChange.op !== "created" && (
+              <>
+                {" · "}
+                <Link
+                  className="detail-changed"
+                  to={historyLink(self, search)}
+                  title={`${lastChange.summary} (${new Date(lastChange.seen).toLocaleString()})`}
+                >
+                  {lastChangeText(lastChange, age)}
+                </Link>
+              </>
+            )}
           </>
+        }
+        actions={
+          lkgLink && (
+            <Button size="sm" to={lkgLink}>
+              Diff vs last known good
+            </Button>
+          )
         }
       />
 
@@ -139,10 +176,43 @@ export default function ResourceDetail({ page }) {
           {tab === "logs" && (
             <LogViewer clusterId={cluster.id} namespace={namespace} pod={name} containers={d.containers} />
           )}
+          {tab === "history" &&
+            (history.data ? (
+              <HistoryTab
+                history={history.data}
+                cluster={cluster}
+                page={page}
+                namespace={namespace}
+                name={name}
+                params={searchParams}
+                setParams={setSearchParams}
+                search={search}
+              />
+            ) : history.error ? (
+              <Callout tone="error" title="Couldn't load the history" detail={history.error.detail}>
+                {history.error.message}
+              </Callout>
+            ) : (
+              <Skeleton height={240} />
+            ))}
         </Tabs>
       )}
     </section>
   );
+}
+
+// diffVsLastKnownGood is where "Diff vs last known good" goes, on an
+// unhealthy workload or one of its pods: the workload's History tab with
+// its last known good beside now (which says why when there's none).
+function diffVsLastKnownGood(page, health, history, clusterId, self, search) {
+  if (!history?.stored || !["degraded", "failing"].includes(health?.state)) return null;
+  if (["deployments", "statefulsets", "daemonsets"].includes(page.resource)) return historyLink(self, search, { compare: "lkg" });
+  const w = history.workload;
+  if (page.resource === "pods" && w) {
+    const to = detailPath(clusterId, w.resource, w.namespace, w.name);
+    return to && historyLink(to, search, { compare: "lkg" });
+  }
+  return null;
 }
 
 // healthTitle says since when, on hover: "Failing since 14:02:11".

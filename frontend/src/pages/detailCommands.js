@@ -1,11 +1,11 @@
 import { copyText } from "../clipboard.js";
-import { CopyIcon, EventsIcon, FileTextIcon, InfoIcon, LogsIcon, NodesIcon, TopologyIcon } from "../components/icons.jsx";
+import { ChangesIcon, CopyIcon, EventsIcon, FileTextIcon, InfoIcon, LogsIcon, NodesIcon, TopologyIcon } from "../components/icons.jsx";
 import { kubectlDescribe, kubectlGet, kubectlLogs } from "../kubectl.js";
 import { allPages, detailPath } from "../sections.js";
 import { objectParam } from "./topologyRequest.js";
 
 const GROUP = "This page";
-const TAB_ICONS = { summary: InfoIcon, yaml: FileTextIcon, events: EventsIcon, logs: LogsIcon };
+const TAB_ICONS = { summary: InfoIcon, yaml: FileTextIcon, events: EventsIcon, logs: LogsIcon, history: ChangesIcon };
 
 // detailCommands lists what the command palette offers on one object's
 // page (registered by ResourceDetail with useCommands): its other tabs,
@@ -17,7 +17,9 @@ const TAB_ICONS = { summary: InfoIcon, yaml: FileTextIcon, events: EventsIcon, l
 //   tab      the open tab; `tabs` all of them (with their `shortcut` keys),
 //            and openTab(value) opens one
 //   search   "?ns=..." to keep on links
-export function detailCommands({ d, page, clusterId, tab, tabs, openTab, search }) {
+//   lkgLink  where "Diff vs last known good" goes, on an unhealthy workload
+//            or its pod; none otherwise
+export function detailCommands({ d, page, clusterId, tab, tabs, openTab, search, lkgLink }) {
   const { namespace, name } = d;
   const commands = [];
 
@@ -32,6 +34,18 @@ export function detailCommands({ d, page, clusterId, tab, tabs, openTab, search 
       keywords: ["tab"],
       shortcut: t.shortcut,
       run: () => openTab(t.value),
+    });
+  }
+
+  if (lkgLink) {
+    commands.push({
+      id: "detail.lkg",
+      title: "Diff vs last known good",
+      detail: "what changed since it last worked",
+      group: GROUP,
+      icon: ChangesIcon,
+      keywords: ["history", "what changed", "compare", "lkg"],
+      to: lkgLink,
     });
   }
 

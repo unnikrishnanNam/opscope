@@ -69,4 +69,10 @@ describe("detail page commands", () => {
     expect(c["detail.kubectl.logs"]).toBeUndefined();
     expect(c["detail.kubectl.get"].detail).toBe("kubectl get nodes worker-1 -o yaml");
   });
+
+  test("diff vs last known good, only where there's one to go to", () => {
+    expect(byId(detailCommands(base))["detail.lkg"]).toBeUndefined();
+    const to = "/c/lab/workloads/statefulsets/web/api?ns=web&tab=history&compare=lkg";
+    expect(byId(detailCommands({ ...base, lkgLink: to }))["detail.lkg"]).toMatchObject({ title: "Diff vs last known good", to });
+  });
 });

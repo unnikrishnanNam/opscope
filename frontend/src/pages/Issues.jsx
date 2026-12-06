@@ -118,6 +118,7 @@ export default function Issues({ page }) {
             search={search}
             showNamespace={!r.namespace}
             open={r.signal || undefined}
+            stored={data.stored}
           />
         )}
       </Tabs>

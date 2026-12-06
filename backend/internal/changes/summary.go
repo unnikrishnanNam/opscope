@@ -19,6 +19,12 @@ func summarize(resource, op string, fields []field) string {
 	case store.OpDeleted:
 		return "deleted"
 	}
+	// The riskiest fields first, in the tags' order: an image change isn't
+	// left among "8 more changes" behind a strategy's maxSurge.
+	fields = slices.Clone(fields)
+	slices.SortStableFunc(fields, func(a, b field) int {
+		return tagRank(resource, a) - tagRank(resource, b)
+	})
 	var phrases []string
 	lists := map[string]*keyList{} // keys of one kind, said together
 	var order []string
@@ -251,4 +257,15 @@ func shortImage(v any) string {
 		s = s[i+1:]
 	}
 	return s
+}
+
+// tagRank is where a field's first tag comes in Tags.
+func tagRank(resource string, f field) int {
+	best := len(Tags)
+	for t := range fieldTags(resource, f) {
+		if i := slices.Index(Tags, t); i >= 0 && i < best {
+			best = i
+		}
+	}
+	return best
 }

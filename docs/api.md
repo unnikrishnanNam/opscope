@@ -368,6 +368,73 @@ One change by its `id`, with its diff: `diff` lists each changed `field` with it
 and its `old` and `new` values. A ConfigMap's or Secret's keys have no values: only that they
 changed. `404` for an ID that isn't in history.
 
+### `GET /api/clusters/{id}/history?resource=&namespace=&name=&uid=`
+
+One object's history, for its detail page's History tab: its versions, newest first, each with the
+change that made it (none for the first one Opscope saw); its health transitions and the gaps since
+it was first seen; and its last known good.
+
+```json
+{
+  "stored": true,
+  "recording": true,
+  "historySince": "2026-12-06T09:12:40Z",
+  "object": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+  "deleted": false,
+  "versions": [
+    { "version": 7, "seen": "2026-12-06T10:02:11Z", "change": { "id": "…", "op": "updated", "summary": "image web:1.4 → web:1.5", "…": "…" } },
+    { "version": 6, "seen": "2026-12-06T09:31:23Z", "lkg": true, "change": { "…": "…" } },
+    { "version": 1, "seen": "2026-12-06T09:12:40Z" }
+  ],
+  "changes": [{ "id": "…", "op": "effective", "summary": "web started with image sha256:4f1a2b3c4d5e", "…": "…" }],
+  "transitions": [{ "uid": "…", "from": "healthy", "to": "failing", "at": "2026-12-06T10:04:00Z", "signals": ["…"] }],
+  "gaps": [],
+  "lastChange": { "id": "…", "op": "updated", "summary": "image web:1.4 → web:1.5", "actor": { "managers": ["helm"], "…": "…" }, "…": "…" },
+  "lkg": { "version": 6, "seen": "2026-12-06T09:31:23Z" },
+  "predecessors": [{ "uid": "…", "seen": "2026-12-06T08:02:00Z", "deleted": true }]
+}
+```
+
+`object` is the object that has the name now, or the last one that had it; `uid` picks an earlier
+one from `predecessors` (a Deployment deleted and made again is two histories). `changes` are those
+with no version of their own: what containers started with, and an image tag that moved to a new
+digest. `lastChange` is the newest change that isn't a container start, for "changed … ago by …".
+
+`lkg` is a Deployment's, StatefulSet's or DaemonSet's last known good: the newest version that was
+healthy for five minutes in a row while it was current, with its pods healthy too; time Opscope
+wasn't watching counts as unknown. Without one, `lkg` has a `reason`. A pod has its workload's, with
+the workload in `workload`. A ConfigMap or Secret has `usedBy`: each workload that uses it (from the
+graph's `references` edges, pods followed to their workloads), with that workload's `lkg` and the
+`keys` changed since (paths and ops, never values). `stored`, `recording` and `reason` are as for
+`/changes`; without a store, `object` is null.
+
+### `GET /api/clusters/{id}/history/diff?resource=&namespace=&name=&from=&to=&uid=`
+
+Two versions of one object side by side. `to` is a version number, or `current` (the default, the
+newest); `from` a version number, or `lkg` for a workload's last known good (`400` for other kinds,
+`404` when there's none); without `from`, the version before `to`.
+
+```json
+{
+  "object": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+  "from": { "version": 6, "seen": "2026-12-06T09:31:23Z", "lkg": true },
+  "to": { "version": 7, "seen": "2026-12-06T10:02:11Z" },
+  "fields": [{ "path": "spec.template.spec.containers[web].image", "op": "change", "old": "web:1.4", "new": "web:1.5" }],
+  "rows": [
+    { "op": "skip", "count": 22, "leftLine": 1, "rightLine": 1 },
+    { "op": "same", "left": "      containers:", "right": "      containers:", "leftLine": 23, "rightLine": 23 },
+    { "op": "changed", "left": "      - image: web:1.4", "right": "      - image: web:1.5", "leftLine": 24, "rightLine": 24 }
+  ]
+}
+```
+
+`rows` are the two versions as YAML, lined up: `same`, `changed` (a line on each side), `removed`
+(left only), `added` (right only), and `skip` for `count` unchanged lines left out; only three
+lines are kept either side of a change. A ConfigMap's or Secret's values show as
+`(value not kept)`, or `(value not kept, changed)` where the key's value differs between the two:
+history keeps only keyed hashes, and never shows them. `404` when history doesn't have a version
+(retention may have removed it).
+
 ### `GET /api/clusters/{id}/names`
 
 Every object's resource type, UID, namespace and name, for search. Events are not included.

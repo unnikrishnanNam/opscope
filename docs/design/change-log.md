@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-06):** in progress: C5 (the Changes page) done; C6 (history and last known good on detail pages) next.
+**Status (2026-12-06):** in progress: C6 (history and last known good on detail pages) done; C7 (release) next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -521,13 +521,13 @@ Goal: the Changes page works on real clusters, live.
 Goal: every detail page shows its object's history, and unhealthy workloads show what changed
 since they last worked.
 
-- [ ] `/history` endpoints
-- [ ] `/kit`: the history timeline with health alongside, the side-by-side diff
-- [ ] The History tab (`5`) on every detail page; deleted predecessors linked
-- [ ] "Diff vs last known good" on unhealthy workloads, their pods and Issues rows; "Changed …
+- [x] `/history` endpoints
+- [x] `/kit`: the history timeline with health alongside, the side-by-side diff
+- [x] The History tab (`5`) on every detail page; deleted predecessors linked
+- [x] "Diff vs last known good" on unhealthy workloads, their pods and Issues rows; "Changed …
       ago by …" in the summary
-- [ ] Palette commands on detail pages
-- [ ] Browser: light and dark, keyboard only, the accessibility tree, 375 px and wide, two clusters
+- [x] Palette commands on detail pages
+- [x] Browser: light and dark, keyboard only, the accessibility tree, 375 px and wide, two clusters
       connected, with and without the Secret role, with the store off
 
 ## Phase C7: Release
@@ -935,3 +935,60 @@ Goal: v1.7.0 is ready to tag.
     `cluster_replaced` gap.
 - **Checked:** `go test ./...` (server and ledger also with `-race`), `go vet` (also for Linux),
   `gofmt`, the frontend's 171 tests and build.
+
+### C6: History and last known good on detail pages (2026-12-06)
+
+- **What was built.**
+  - **Endpoints.** `GET /history` returns one object's versions, newest first, each with the
+    change that made it; the changes without a version of their own (container starts, a moved
+    tag); its health transitions and the gaps; who changed it last; its last known good; and
+    earlier objects that had its name. `GET /history/diff` lines two versions up as YAML,
+    side by side (`from=lkg` allowed). The line diff is a longest common subsequence in Go
+    (`changes.SideBySide`), with three lines kept around each change and the rest folded.
+    Objects over 3,000 lines are shown changed as a whole.
+  - **The History tab** (`5` on every detail page, so Logs keeps `4` on pods): the two picked
+    versions side by side (the newest two by default, `?compare=` in the URL), then the timeline
+    with a checkbox per version. Ticking a third lets go of the one ticked first. Last known good
+    is marked, health changes show as dots alongside, and gaps are lines. An earlier object with
+    the same name is linked (`?uid=`), and its view says so, with a link back.
+  - **Last known good on the page:** a workload's, with why when there's none. A pod points to
+    its workload's. A ConfigMap or Secret lists the workloads that use it (from the graph's
+    `references` edges, pods followed to their workloads), each with the keys changed since that
+    workload's last known good.
+  - **"Diff vs last known good"** is a button on an unhealthy Deployment, StatefulSet or
+    DaemonSet, and on an unhealthy pod of one (it opens the workload's tab with `?compare=lkg`),
+    a link on open Issues rows when there's a store, and a palette command. The header says
+    "changed 12m ago by helm", linked to the tab. The palette lists "Show history" with its key.
+- **ConfigMaps and Secrets, as C2 asked:** their versions hold keyed hashes, so the diff shows
+  each value as "(value not kept)" or "(value not kept, changed)", and fields as paths without
+  values. A server test checks that no hash is in the history, diff or change answers.
+- **Changed from the plan:**
+  - **Summaries name the riskiest field first**, in the tags' order (image, resources, probes,
+    env, …), not alphabetically. On kind, a change that set a broken image and switched to
+    Recreate read "maxSurge 25% removed, maxUnavailable 25% removed and 8 more changes", with the
+    image among the eight. The C2 table's `kubectl apply` case now reads "memory limit 128Mi →
+    256Mi, env LOG_LEVEL changed".
+  - **The header's "changed … ago by …" is left out** while an earlier object's history is shown:
+    the header is about the object there is now.
+  - **Last known good's reason doesn't carry a time;** the page adds when history began, in the
+    reader's time.
+- **Found on the way:** breaking shop with `kubectl patch --type=merge` and a one-container list
+  replaced the whole container: env, envFrom, ports and resources went. "Diff vs last known good"
+  showed all ten fields, which is what the view is for.
+- **Checked in the browser** (kind, Kubernetes v1.35.0, after `changes.sh live`):
+  - **Tab and diff:** the History tab on shop with its six versions; ticking version 3 to compare
+    with 6.
+  - **Last known good:** pinned as version 6 five minutes after the scenarios. The button on the
+    failing Deployment and on its failing pod, the link on both open Issues rows, and the palette
+    command all lead to version 6 beside version 7.
+  - **ConfigMap:** the History tab, opened with `5`, with "Used by Deployment shop".
+  - **Earlier object:** `worker`'s earlier history, linked and back.
+  - **Narrow and dark:** 375 px in dark, with no horizontal scroll and the diff one column.
+  - **Accessibility tree:** checkboxes named "Version N", the diff a table named for its two
+    versions, changed lines read as "was" and "now".
+  - **Two clusters and the Secret role:** a second cluster with only the manifest's role (no
+    Secret role) lists Secrets as not readable.
+  - **Store off:** the tab says "No history. OPSCOPE_STORE is off.", with no button or
+    changed-by line.
+- **Checked:** `go test ./...` (server and ledger also with `-race`), `go vet` (also for Linux),
+  `gofmt`, the frontend's 177 tests and build.
