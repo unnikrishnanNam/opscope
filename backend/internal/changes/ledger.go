@@ -140,6 +140,10 @@ type pending struct {
 	change  *store.Change
 	version *store.Version
 	at      time.Time
+	// owner is the object's controlling owner's UID. The workload it
+	// belongs to is looked up again when the change is written: at a
+	// start-up catch-up a pod can come before its ReplicaSet.
+	owner string
 }
 
 // NewLedger subscribes to the feed at once, so call it before collectors
@@ -580,7 +584,7 @@ func (l *Ledger) keep(c *ledgerCluster, resource string, ref store.Ref, op strin
 		Summary:         d.Summary,
 		Diff:            d.Diff,
 	}
-	c.pending = append(c.pending, pending{change: change, version: version, at: seen})
+	c.pending = append(c.pending, pending{change: change, version: version, at: seen, owner: e.owner})
 }
 
 // ownerRef is the workload an object belongs to, for grouping a rollout:
@@ -611,6 +615,11 @@ func (l *Ledger) flush(before time.Time) {
 		}
 		var b store.Batch
 		for _, p := range c.pending[:n] {
+			if p.change != nil && p.owner != "" {
+				if o := c.ownerRef(&entry{owner: p.owner}); o != nil {
+					p.change.Owner = o
+				}
+			}
 			if p.change != nil {
 				b.Changes = append(b.Changes, *p.change)
 			}

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -117,6 +119,60 @@ func TestChangesGroupARolloutUnderItsChange(t *testing.T) {
 	}
 	if out.Rows[0].Diff != nil {
 		t.Error("lists leave diffs out")
+	}
+}
+
+// A Job's "deletion started" and "deleted" come milliseconds apart: its
+// pods' changes are under one of them, never both.
+func TestChangesPutEachChildUnderOneRow(t *testing.T) {
+	db, err := sqlite.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	job := ref("j1", "jobs", "certgen")
+	ms := func(n int) time.Time { return at(0).Add(time.Duration(n) * time.Millisecond) }
+	change := func(id string, r store.Ref, owner *store.Ref, op string, seen time.Time) store.Change {
+		return store.Change{ID: id, Cluster: "lab", Resource: r, Owner: owner, Op: op, Version: 1, Seen: seen, Summary: op}
+	}
+	err = db.Write(context.Background(), store.Batch{Changes: []store.Change{
+		change("started", job, nil, store.OpUpdated, ms(0)),
+		change("pod-changed", ref("p1", "pods", "certgen-a"), &job, store.OpUpdated, ms(5)),
+		change("deleted", job, nil, store.OpDeleted, ms(15)),
+		change("pod-deleted", ref("p1", "pods", "certgen-a"), &job, store.OpDeleted, ms(15)),
+		change("pod-gone", ref("p1", "pods", "certgen-a"), &job, store.OpUpdated, ms(40)),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetCluster(context.Background(), store.Cluster{ID: "lab", Since: at(-60)})
+	ids, children := rowIDs(changesOf(t, changesServer(t, db), "/api/clusters/lab/changes").Rows)
+	if !slices.Equal(ids, []string{"deleted", "started"}) {
+		t.Errorf("rows %v", ids)
+	}
+	if !slices.Equal(children["started"], []string{"pod-changed"}) || !slices.Equal(children["deleted"], []string{"pod-deleted", "pod-gone"}) {
+		t.Errorf("each pod change under one row: %v", children)
+	}
+
+	// The same a row a page, and with the other row filtered out: the
+	// neighbours come from the store, not the page.
+	h := changesServer(t, db)
+	paged := map[string][]string{}
+	for path := "/api/clusters/lab/changes?limit=1"; ; {
+		out := changesOf(t, h, path)
+		_, c := rowIDs(out.Rows)
+		maps.Copy(paged, c)
+		if out.Next == "" {
+			break
+		}
+		path = "/api/clusters/lab/changes?limit=1&cursor=" + url.QueryEscape(out.Next)
+	}
+	if !maps.EqualFunc(paged, children, slices.Equal) {
+		t.Errorf("a row a page: %v", paged)
+	}
+	_, deleted := rowIDs(changesOf(t, h, "/api/clusters/lab/changes?op=deleted").Rows)
+	if !slices.Equal(deleted["deleted"], []string{"pod-deleted", "pod-gone"}) {
+		t.Errorf("filtered: %v", deleted)
 	}
 }
 

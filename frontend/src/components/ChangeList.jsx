@@ -198,7 +198,8 @@ function ChangeDetails({ row, clusterId, search, showNamespace, loadChange }) {
         <span>
           {row.actor?.managers?.length ? (
             <>
-              <span className="change-by-who">{actorLabel(row.actor)}</span>, {actorClassLabel(row.actor.class).toLowerCase()}
+              <span className="change-by-who">{actorLabel(row.actor)}</span>,{" "}
+              {row.actor.class === "unknown" ? "kind of actor not known" : actorClassLabel(row.actor.class).toLowerCase()}
             </>
           ) : (
             "Who made it isn't known"

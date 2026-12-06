@@ -109,9 +109,9 @@ func (l *Ledger) recordStart(c *ledgerCluster, pod *corev1.Pod, cs corev1.Contai
 	e := c.index[string(pod.UID)]
 	ref := refOf("pods", pod)
 	var owner *store.Ref
-	version := 0
+	version, ownerUID := 0, ""
 	if e != nil {
-		owner, version = c.ownerRef(e), e.version
+		owner, version, ownerUID = c.ownerRef(e), e.version, e.owner
 	}
 	at := cs.State.Running.StartedAt.Time
 	change := &store.Change{
@@ -129,7 +129,7 @@ func (l *Ledger) recordStart(c *ledgerCluster, pod *corev1.Pod, cs corev1.Contai
 		Summary: cs.Name + " started with " + strings.Join(what, " and "),
 		Diff:    fields,
 	}
-	c.pending = append(c.pending, pending{change: change, at: v.Seen})
+	c.pending = append(c.pending, pending{change: change, at: v.Seen, owner: ownerUID})
 }
 
 // digest notices an image reference that resolves to a new digest in a

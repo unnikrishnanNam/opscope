@@ -276,6 +276,38 @@ func TestLedgerReconcilesAfterARestart(t *testing.T) {
 	}
 }
 
+// A gap in a kind the history doesn't keep reconciles nothing: an Event
+// that expires isn't "deleted between".
+func TestLedgerKeepsNoEventsAfterAGap(t *testing.T) {
+	feed := newFeed()
+	feed.set("c1", "namespaces", namespace("kube-system", "ks-1"))
+	feed.set("c1", "deployments", dep("d1", "web:1", "10", 2))
+	feed.set("c1", "replicasets")
+	feed.set("c1", "pods")
+	ev := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "web.1", Namespace: "shop", UID: "ev1", ResourceVersion: "5"}, Reason: "Pulled"}
+	feed.set("c1", "events", ev)
+	h := start(t, feed, t.TempDir())
+	defer h.stop()
+	h.waitFor("the first version", func() bool { return len(h.versions("d1")) == 1 })
+
+	gap := func() {
+		feed.bus.Publish(bus.CollectorGap{Cluster: "c1", Resource: "events", From: time.Now().Add(-time.Minute), To: time.Now(), Reason: bus.GapRelist})
+	}
+	gap()
+	time.Sleep(300 * time.Millisecond) // two ticks: the gap is reconciled
+	feed.set("c1", "events")           // it expired
+	gap()
+	// A change after both, so the gaps have been handled when it's written.
+	after := dep("d1", "web:2", "11", 2)
+	feed.set("c1", "deployments", after.DeepCopy())
+	feed.changed("c1", "deployments", bus.Updated, dep("d1", "web:1", "10", 2), after)
+	h.waitFor("the change", func() bool { return len(h.changes()) == 1 })
+	time.Sleep(300 * time.Millisecond) // two ticks and a settle: a reconcile would have run
+	if cs := h.changes(); len(cs) != 1 || len(h.versions("ev1")) != 0 {
+		t.Errorf("events aren't kept: changes %+v, versions %+v", cs, h.versions("ev1"))
+	}
+}
+
 func TestLedgerMarksARelistsChangesBetween(t *testing.T) {
 	feed := newFeed()
 	feed.set("c1", "namespaces", namespace("kube-system", "ks-1"))
@@ -372,6 +404,35 @@ func pod(uid, rsUID, cmName string, started time.Time, imageID string) *corev1.P
 func configMap(name, value string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", UID: types.UID("cm-" + name)},
 		Data: map[string]string{"LOG_LEVEL": value}}
+}
+
+// At a start-up catch-up a pod can come before its ReplicaSet: the pod's
+// change still belongs to the Deployment, so it's grouped under its
+// rollout.
+func TestLedgerFindsAnOwnerThatCameLater(t *testing.T) {
+	feed := newFeed()
+	ctrl := true
+	feed.set("c1", "namespaces", namespace("kube-system", "ks-1"))
+	feed.set("c1", "deployments", dep("d1", "web:1", "10", 1))
+	feed.set("c1", "replicasets")
+	feed.set("c1", "pods")
+	feed.set("c1", "configmaps")
+	h := start(t, feed, t.TempDir())
+	defer h.stop()
+	h.waitFor("the first version", func() bool { return len(h.versions("d1")) == 1 })
+
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "shop", UID: "rs1", ResourceVersion: "20",
+		OwnerReferences: []metav1.OwnerReference{{UID: "d1", Controller: &ctrl, Kind: "Deployment", Name: "web"}}}}
+	p := pod("p1", "rs1", "web-config", time.Now().Truncate(time.Second), "web@sha256:aaaaaaaaaaaaaaaa")
+	p.ResourceVersion = "21"
+	feed.changed("c1", "pods", bus.Added, nil, p)
+	feed.changed("c1", "replicasets", bus.Added, nil, rs)
+	h.waitFor("both changes", func() bool { return len(h.changes()) == 2 })
+	for _, c := range h.changes() {
+		if c.Owner == nil || c.Owner.UID != "d1" {
+			t.Errorf("%s %s belongs to the Deployment: owner %+v", c.Resource.Kind, c.Resource.Name, c.Owner)
+		}
+	}
 }
 
 func TestLedgerRecordsWhatContainersStartWith(t *testing.T) {

@@ -69,6 +69,12 @@ describe("changesRequest", () => {
     expect(merged([{ id: "a" }, { id: "b" }], [{ id: "b" }, { id: "c" }]).map((r) => r.id)).toEqual(["a", "b", "c"]);
   });
 
+  test("a row shown under a row on another page isn't a row too", () => {
+    const first = [{ id: "pod-2" }, { id: "deploy", children: [{ id: "pod-1" }] }];
+    const older = [{ id: "pod-1" }, { id: "job", children: [{ id: "pod-2" }] }];
+    expect(merged(first, older).map((r) => r.id)).toEqual(["deploy", "job"]);
+  });
+
   test("gaps go among the rows by time", () => {
     const rows = [
       { id: "new", seen: "2026-12-06T10:30:00Z" },

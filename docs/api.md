@@ -356,8 +356,9 @@ somewhere in that span. Lists leave the diff out.
 
 A change to a Deployment, StatefulSet, DaemonSet, CronJob or Job has under it, in `children`
 (oldest first), the changes to the objects it controls that followed it, up to its next change or
-15 minutes: a rollout's ReplicaSet and pods, what their containers started with. At most 100;
-`moreChildren` says there were more. Those changes aren't rows of their own.
+15 minutes: a rollout's ReplicaSet and pods, what their containers started with. Each is under
+one change only, whatever the page or filter. At most 100; `moreChildren` says there were more.
+Those changes aren't rows of their own.
 
 `after` is set on a created or updated row whose object's health got worse (to `degraded` or
 `failing`) after it, before its next change or within 15 minutes: when, and the signal that made it

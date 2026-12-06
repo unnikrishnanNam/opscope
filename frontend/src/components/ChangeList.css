@@ -17,8 +17,17 @@
   border-top: 0;
 }
 
+/* An open row is framed: a rail and firmer lines above and below, so a
+   hovered row next to it (one a live update slid under the pointer, say)
+   doesn't read as part of it. Hover and surface-2 are close in colour. */
 .change-open {
   background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--border-strong);
+  border-top-color: var(--border);
+}
+
+.change-open + .change {
+  border-top-color: var(--border);
 }
 
 /* Opened from a link (?change=): the one row the reader came for. */

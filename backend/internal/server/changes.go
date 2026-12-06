@@ -175,24 +175,23 @@ func changeQuery(cluster string, q url.Values) (store.ChangeQuery, error) {
 // changes to its ReplicaSets and pods that followed it, until its next
 // change or groupWindow, and those aren't rows of their own.
 func grouped(r *http.Request, s store.Store, cluster string, items []store.Change) ([]changeRow, error) {
-	// A workload's next change on this page (the list is newest first)
-	// closes the window of the one before.
-	next := map[string]time.Time{}
-	until := make([]time.Time, len(items))
-	for i, c := range items {
-		until[i] = c.Seen.Add(groupWindow)
-		if t, ok := next[c.Resource.UID]; ok && t.Before(until[i]) {
-			until[i] = t
-		}
-		next[c.Resource.UID] = c.Seen
-	}
 	grouped := map[string]bool{} // change IDs shown under a parent
 	rows := make([]changeRow, 0, len(items))
-	for i, c := range items {
+	for _, c := range items {
 		row := changeRow{Change: c}
-		if slices.Contains(parents, c.Resource.Resource) && c.Op != store.OpEffective {
+		parent := slices.Contains(parents, c.Resource.Resource) && c.Op != store.OpEffective
+		after := c.Op == store.OpUpdated || c.Op == store.OpCreated
+		if !parent && !after {
+			rows = append(rows, row)
+			continue
+		}
+		since, until, err := window(r.Context(), s, cluster, c)
+		if err != nil {
+			return nil, err
+		}
+		if parent {
 			page, err := s.Changes(r.Context(), store.ChangeQuery{Cluster: cluster, Owner: c.Resource.UID,
-				Since: c.Seen.Add(-groupBefore), Until: until[i], Limit: maxChildren})
+				Since: since, Until: until, Limit: maxChildren})
 			if err != nil {
 				return nil, err
 			}
@@ -203,16 +202,52 @@ func grouped(r *http.Request, s store.Store, cluster string, items []store.Chang
 			}
 			row.MoreChildren = page.Next != ""
 		}
-		if c.Op == store.OpUpdated || c.Op == store.OpCreated {
-			after, err := worseAfter(r.Context(), s, cluster, c.Resource.UID, c.Seen, until[i])
-			if err != nil {
+		if after {
+			if row.After, err = worseAfter(r.Context(), s, cluster, c.Resource.UID, c.Seen, until); err != nil {
 				return nil, err
 			}
-			row.After = after
 		}
 		rows = append(rows, row)
 	}
 	return slices.DeleteFunc(rows, func(row changeRow) bool { return grouped[row.ID] }), nil
+}
+
+// window is the stretch a change's children and health are read from:
+// up to the object's next change or groupWindow, and back groupBefore,
+// but not into the window of the change before. Each child belongs to
+// one row: a Job's "deletion started" and "deleted" come milliseconds
+// apart, and its pods' changes would otherwise be under both. The
+// neighbours are read from the store, not the page: they may be on
+// another page, or left out by a filter.
+func window(ctx context.Context, s store.Store, cluster string, c store.Change) (since, until time.Time, err error) {
+	ms := time.Millisecond // since and until are inclusive
+	until = c.Seen.Add(groupWindow)
+	later, err := s.Changes(ctx, store.ChangeQuery{Cluster: cluster, UID: c.Resource.UID,
+		Since: c.Seen.Add(ms), Until: until, Limit: store.MaxLimit})
+	if err != nil {
+		return since, until, err
+	}
+	if n := len(later.Items); n > 0 { // newest first: the last is the next
+		until = later.Items[n-1].Seen.Add(-ms)
+	}
+	since = c.Seen.Add(-groupBefore)
+	before, err := s.Changes(ctx, store.ChangeQuery{Cluster: cluster, UID: c.Resource.UID,
+		Since: since.Add(-groupWindow), Until: c.Seen.Add(-ms), Limit: 1})
+	if err != nil {
+		return since, until, err
+	}
+	if len(before.Items) == 1 {
+		// The change before's window ends at this one, or groupWindow
+		// after it, whichever is first.
+		end := before.Items[0].Seen.Add(groupWindow)
+		if end.After(c.Seen.Add(-ms)) {
+			end = c.Seen.Add(-ms)
+		}
+		if !end.Before(since) {
+			since = end.Add(ms)
+		}
+	}
+	return since, until, nil
 }
 
 // worseAfter is the first time an object's health got worse in (from,

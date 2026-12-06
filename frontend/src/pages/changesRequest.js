@@ -224,10 +224,18 @@ function plural(kind) {
 }
 
 // merged adds a further page's rows to those already shown, without the
-// ones a reload of the first page has shown since.
+// ones a reload of the first page has shown since, or that are shown
+// under a row on another page (a pod's change, with pods shown).
 export function merged(rows, more) {
+  const all = [...rows];
   const seen = new Set(rows.map((r) => r.id));
-  return [...rows, ...more.filter((r) => !seen.has(r.id))];
+  for (const r of more) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    all.push(r);
+  }
+  const children = new Set(all.flatMap((r) => (r.children ?? []).map((c) => c.id)));
+  return children.size ? all.filter((r) => !children.has(r.id)) : all;
 }
 
 // withGaps puts the gaps among the rows, newest first: each gap goes just

@@ -273,6 +273,15 @@ func main() {
 		logger.Error("server error during shutdown", "error", err)
 	}
 	<-ledgerDone
+	if history != nil {
+		// The last heartbeat is when Opscope stopped: a clean stop says so
+		// now, not up to a minute before, so history's gap is what it was.
+		beatCtx, cancelBeat := context.WithTimeout(context.Background(), 5*time.Second)
+		if _, err := history.Heartbeat(beatCtx, time.Now()); err != nil {
+			logger.Warn("couldn't record when Opscope stopped", "error", err)
+		}
+		cancelBeat()
+	}
 	logger.Info("stopped")
 }
 

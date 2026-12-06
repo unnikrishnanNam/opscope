@@ -22,7 +22,9 @@ import (
 // namespace) is left as the history has it.
 func (l *Ledger) reconcile(ctx context.Context, c *ledgerCluster, resource string, from time.Time) {
 	if resource != "" {
-		if l.reconcileKind(ctx, c, resource, from) {
+		// A gap in a kind the history doesn't keep (events) has nothing to
+		// reconcile.
+		if notRecorded[resource] || l.reconcileKind(ctx, c, resource, from) {
 			delete(c.lost, resource)
 		}
 		return
