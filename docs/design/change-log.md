@@ -28,7 +28,7 @@ build phases 0–8 or the D, G, I, L, P, R, S and T phases. All work happens on 
 branch, one commit per phase, as in v1.4 to v1.6. Each phase is reviewed before it is committed,
 and the next phase starts only after that.
 
-**Status (2026-12-06):** done: C0–C7, ready to release as v1.7.0 (the tag is pushed by the maintainer).
+**Status (2026-12-07):** done, released in v1.7.0, with the Changes page redesigned after C7.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -1148,3 +1148,7 @@ A check of the docs, the phases and the versions after the redesign was merged
   - **"Changes made while Opscope wasn't watching"** in Decisions said the heartbeat is written
     once a minute; it's also written on a clean stop.
 - **The kit's sample timeline** names changes in two stretches, so its hover card shows them.
+- **The last checks, on `main` after #28 (`b8d5961`):** `make test`, `go vet` (also for Linux),
+  `gofmt`, `go test -race ./...`, `npm ci` and the frontend build, and
+  `check-manifest-tag.sh v1.7.0`, all passing, as did CI on both merges. `make docker-build` gave
+  a 57.7 MB image that answered `/api/health` with v1.7.0 and a store `ok` on its volume.
