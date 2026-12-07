@@ -117,8 +117,8 @@ and the next phase starts only after that.
 - **A restart or a broken watch is never a silent hole.** The collector already publishes
   `CollectorGap` (relists, unreachable clusters, stopped collectors, lagging subscribers). The
   ledger stores each gap with its time range and reason. While running, the store writes a
-  heartbeat once a minute; on startup, the time since the last heartbeat is a gap too
-  (`opscope_stopped`).
+  heartbeat once a minute, and once more on a clean stop; on startup, the time since the last
+  heartbeat is a gap too (`opscope_stopped`).
 - **After a gap, the ledger reconciles.** The objects in the collector's first list are marked
   `Initial`, so they aren't changes. The ledger compares each one with the newest version it
   stored. Anything different becomes a change that happened **"between"** the gap's start and end,
@@ -1125,3 +1125,26 @@ a lettered circle.
   - Clicking a stretch of the chart could narrow the list to it.
   - Test databases from builds before the Events fix still hold Event rows; they age out with
     retention. No release has them.
+
+### Before the release (2026-12-07)
+
+A check of the docs, the phases and the versions after the redesign was merged
+(`82f5846`), on the `docs/release-v1.7.0` branch.
+
+- **In order:** the version (v1.7.0) in the manifest's image, every install link, the image tag
+  table, the bug report template and `docs/api.md`, with `check-manifest-tag.sh v1.7.0` passing;
+  every phase item done or explained in its notes; the open questions answered; this record in
+  the design records table; `docs/api.md` covering `q`, `after`, `/changes/timeline` and `top`.
+- **Out of date, and brought up to date:**
+  - **The README's Changes screenshots,** taken in C7 before the redesign. Retaken the same way
+    (the C7 script, 1440 × 900 at 2×, scaled to 1600 × 1000, a build stamped v1.7.0, the scenario
+    cluster as `lab`) on a fresh history: `changes.sh live`, shop's last known good, then a
+    strategic patch setting a missing image and `Recreate`. The page of `changes-test` with that
+    change open, "Failing after this".
+  - **The README's Change log feature,** which listed the C7 page: now the chart and its card,
+    one sentence per change with the actor's icon, "Failing after this", what a change opens to,
+    and search.
+  - **The release notes' Changes page,** drafted in C7: the same, and a link to the API.
+  - **"Changes made while Opscope wasn't watching"** in Decisions said the heartbeat is written
+    once a minute; it's also written on a clean stop.
+- **The kit's sample timeline** names changes in two stretches, so its hover card shows them.

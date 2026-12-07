@@ -101,6 +101,18 @@ export function timelineSample() {
   });
   const total = buckets.reduce((n, b) => n + b.person + b.automation + b.controller + b.unknown, 0);
   const at = (i) => new Date(from + i * step + 5 * 60_000).toISOString();
+  // The changes the hover card names, in the two busiest stretches.
+  const change = (id, i, actor, op, summary, risk = []) => ({ id, resource: web, op, seen: at(i), actor, summary, risk });
+  buckets[47].top = [
+    change("top-1", 47, person("kubectl-set"), "updated", "image web:1.4 → web:1.5", ["image"]),
+    change("top-2", 47, person("kubectl-edit"), "updated", "memory limit 512Mi → 256Mi", ["resources"]),
+    change("top-3", 47, controller, "updated", "replicas 2 → 3", ["replicas"]),
+  ];
+  buckets[31].top = [
+    change("top-4", 31, { class: "automation", managers: ["helm"], evidence: [], source: { tool: "helm", name: "shop" } }, "updated", "image web:1.3 → web:1.4", ["image"]),
+    change("top-5", 31, person("kubectl-rollout"), "updated", "restarted", ["lifecycle"]),
+    change("top-6", 31, { class: "unknown", managers: ["my-script"], evidence: [] }, "updated", "label team changed"),
+  ];
   return {
     stored: true,
     from: new Date(from).toISOString(),
