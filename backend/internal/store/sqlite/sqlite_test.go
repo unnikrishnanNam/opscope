@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -47,11 +48,56 @@ func TestReopenKeepsHistory(t *testing.T) {
 	if gs, _ := db.Gaps(ctx, "c1", time.Time{}, time.Time{}); len(gs) != 1 {
 		t.Errorf("after reopening: %+v", gs)
 	}
-	if st := db.Status(ctx); !st.Since.Equal(since) || st.Schema != 2 {
+	if st := db.Status(ctx); !st.Since.Equal(since) || st.Schema != len(migrationNames()) {
 		t.Errorf("Status after reopening: %+v, want since %v", st, since)
 	}
 	if _, err := os.Stat(filepath.Join(dir, File)); err != nil {
 		t.Error(err)
+	}
+}
+
+// A database from v1.7 (schema 2), whose old retention rule left an object
+// without its first versions, is whole from that object's oldest version on.
+func TestUpgradeRecordsWhatOldRetentionRemoved(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	v := func(uid, resource string, n int, seen time.Time) store.Version {
+		return store.Version{Cluster: "c1", Resource: store.Ref{UID: uid, Resource: resource, Namespace: "shop", Name: uid},
+			Version: n, Seen: seen, Object: []byte(`{}`)}
+	}
+	if err := db.Write(ctx, store.Batch{Versions: []store.Version{
+		v("whole", "deployments", 1, t0), v("whole", "deployments", 2, t0.Add(time.Hour)),
+		v("cut", "deployments", 3, t0.Add(2*time.Hour)), v("cut", "deployments", 4, t0.Add(5*time.Hour)), // 1 and 2 removed
+		v("pod", "pods", 2, t0.Add(3*time.Hour)), // 1 removed
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	db.SetCluster(ctx, store.Cluster{ID: "c1", Since: t0})
+	// Back to schema 2, as v1.7 left it.
+	for _, q := range []string{`DROP TABLE complete`, `DROP INDEX versions_at`, `UPDATE meta SET value = '2' WHERE key = 'schema'`} {
+		if _, err := db.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	db, err = Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	got, err := db.CompleteSince(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]time.Time{store.ClassChanges: t0.Add(2 * time.Hour), store.ClassPods: t0.Add(3 * time.Hour), store.ClassHealth: t0}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CompleteSince after upgrading:\n got %v\nwant %v", got, want)
 	}
 }
 

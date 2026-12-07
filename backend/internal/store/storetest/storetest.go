@@ -1,5 +1,5 @@
 // Package storetest is the conformance suite every store backend runs, so
-// the embedded store and Postgres (v1.8) can't drift apart. A backend's
+// the embedded store and Postgres (v1.9) can't drift apart. A backend's
 // tests call Run with a function that opens a fresh, empty store.
 package storetest
 
@@ -35,6 +35,10 @@ func Run(t *testing.T, open Open) {
 		{"Named", named},
 		{"Latest", latest},
 		{"Pin", pin},
+		{"ObjectsAt", objectsAtMoments},
+		{"CompleteSince", completeSince},
+		{"WindowStaysWholeByAge", windowStaysWholeByAge},
+		{"WindowStaysWholeBySize", windowStaysWholeBySize},
 		{"Gaps", gaps},
 		{"Transitions", transitions},
 		{"Occurrences", occurrences},
@@ -611,7 +615,7 @@ func retainByAge(t *testing.T, s store.Store) {
 		},
 		Versions: []store.Version{
 			version("d", 1, old, `{}`), version("d", 2, old.Add(time.Hour), `{}`), // 2 is d's newest: kept
-			version("e", 1, old, `{}`), version("e", 2, recent, `{}`), // 1 goes
+			version("e", 1, old, `{}`), version("e", 2, recent, `{}`), // 1 was current inside the window: kept
 			version("gone", 1, old, `{}`), gone, // deleted long ago: both go
 			pinned, version("lkg", 2, old.Add(time.Hour), `{}`), // 1 is pinned: kept
 		},
@@ -622,6 +626,8 @@ func retainByAge(t *testing.T, s store.Store) {
 		Transitions: []store.Transition{
 			{Cluster: "c1", UID: "u", From: "healthy", To: "failing", At: now.Add(-40 * day)},
 			{Cluster: "c1", UID: "u", From: "failing", To: "healthy", At: old},
+			// d's health last changed 40 days ago; d still exists, so it stays.
+			{Cluster: "c1", UID: "d", From: "failing", To: "healthy", At: now.Add(-40 * day)},
 		},
 		Occurrences: []store.Occurrence{
 			{Cluster: "c1", Signal: "resolved-long-ago", Resource: ref("p", "pods", "ns", "p"), Type: "t", Severity: "info",
@@ -645,21 +651,24 @@ func retainByAge(t *testing.T, s store.Store) {
 			kept[uid] = append(kept[uid], v.Version)
 		}
 	}
-	if want := map[string][]int{"d": {2}, "e": {2}, "lkg": {1, 2}}; !reflect.DeepEqual(kept, want) {
+	if want := map[string][]int{"d": {2}, "e": {1, 2}, "lkg": {1, 2}}; !reflect.DeepEqual(kept, want) {
 		t.Errorf("versions kept: %v, want %v", kept, want)
 	}
 	if gs, _ := s.Gaps(ctx, "c1", time.Time{}, time.Time{}); len(gs) != 1 {
 		t.Errorf("gaps kept: %+v", gs)
 	}
-	if ts, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"}); len(ts) != 1 {
+	// u has no versions, so its transition from 40 days ago goes; the one
+	// from 20 days ago is inside the 30-day window. d's only transition is
+	// its health now, however old.
+	if ts, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"}); len(ts) != 2 || ts[0].UID != "d" || ts[1].UID != "u" {
 		t.Errorf("transitions kept: %+v", ts)
 	}
 	if os, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1"}); len(os) != 1 || os[0].Signal != "open-for-ever" {
 		t.Errorf("occurrences kept: %+v", os)
 	}
-	// 2 changes, 4 versions, 1 gap, 1 transition, 1 occurrence.
-	if r.ByAge != 9 || r.BySize != 0 {
-		t.Errorf("Retained: %+v, want 9 by age", r)
+	// 2 changes, 3 versions, 1 gap, 1 transition, 1 occurrence.
+	if r.ByAge != 8 || r.BySize != 0 {
+		t.Errorf("Retained: %+v, want 8 by age", r)
 	}
 }
 

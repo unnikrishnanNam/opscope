@@ -64,6 +64,17 @@ type Store interface {
 	// history knows and that isn't deleted, with the object: what the
 	// ledger compares a fresh list with after a gap.
 	Latest(ctx context.Context, cluster string, fn func(Version) error) error
+	// ObjectsAt calls fn with every object that existed at q.At, each as
+	// its newest version seen at or before then, with the object, in UID
+	// order: the state the time machine rebuilds (docs/design/time-machine.md).
+	// An object deleted at or before q.At isn't called. The answer is
+	// complete for a q.At at or after CompleteSince's time for its class.
+	ObjectsAt(ctx context.Context, q ObjectsQuery, fn func(Version) error) error
+	// CompleteSince says, per class (ClassChanges, ClassPods, ClassHealth),
+	// the oldest moment whose state the cluster's history still holds
+	// completely: when its history began, or later where retention has
+	// removed rows. ErrNotFound for a cluster the store has never seen.
+	CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error)
 	// Pin keeps a version through retention (a workload's last known
 	// good), or lets it go again.
 	Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error
@@ -265,6 +276,17 @@ type ChangeQuery struct {
 	Cursor string // from the previous page's Next
 }
 
+// ObjectsQuery picks the objects ObjectsAt returns. Zero fields don't
+// filter.
+type ObjectsQuery struct {
+	Cluster string
+	// Namespaces picks objects in these namespaces; "" among them picks
+	// the cluster-wide objects (nodes, PersistentVolumes, …).
+	Namespaces []string
+	Resources  []string
+	At         time.Time // zero means now: every object's newest version
+}
+
 // Count is how many changes one class of actor made in one bucket of
 // time, from From.
 type Count struct {
@@ -312,6 +334,13 @@ const (
 )
 
 // Policy says how long history is kept.
+//
+// Retention keeps every moment of its window whole: a version goes only
+// once the version that replaced it is older than the window, so it wasn't
+// current at any moment the window covers, and the same holds for health
+// transitions. The state at any T inside the window can then be rebuilt
+// (ObjectsAt). An object's newest version stays while the object exists,
+// and its newest transition while history knows the object.
 type Policy struct {
 	Changes time.Duration // changes and versions
 	Pods    time.Duration // pods' records

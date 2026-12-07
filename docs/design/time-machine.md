@@ -27,11 +27,11 @@ one image and one process.
 
 This is v1.8.0 in the engine release plan. Phases are numbered **M0–M7** so they don't mix with the
 build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens on the
-`docs/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed before
-it is committed, and the next phase starts only after that.
+`feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
+before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-07):** M0 done: the record is reviewed and its open questions answered. M1 is
-next.
+**Status (2026-12-07):** M1 done: the store answers "every object at T", and retention keeps the
+window whole. M2 is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -107,7 +107,10 @@ next.
   entry per object. If M1 measures it too slow on 10,000 objects, the fallback is a keyframe that
   holds no objects: every hour, a list of `(uid, version)` for every object that exists, about 40
   bytes an object. `StateAt` would then read the keyframe before T and the versions seen between it
-  and T. M1 decides with numbers. (Answered in review, 2026-12-07.)
+  and T. M1 decides with numbers. (Answered in review, 2026-12-07.) **M1 measured it: not needed.**
+  A namespace of about 750 objects at T reads in 15 ms and decodes in 12 ms, the same in a history
+  of 1,000 or 10,000 objects, because the query reads only the namespace's part of the index (see
+  the phase notes).
 - **The rebuilt objects go through the same graph builders as live ones.** `StateAt` decodes each
   version into its typed object (`*corev1.Pod`, …) from the resource name, and `graph.Build` makes
   the graph from them. Nothing in `internal/graph` learns about time. The engine plan expected this:
@@ -122,8 +125,12 @@ next.
   yesterday, it seems not to exist.
   The new rule: **a version is deleted once the version that replaced it is older than the window.**
   In other words, it goes only once it wasn't current at any moment the window covers. This keeps
-  at most one extra version for each object that changed in the window. M1 measures the cost on
-  v1.7's churn scenario.
+  at most one extra version for each object that changed in the window: about 0.9 KB each, so at
+  most about 9 MB for 10,000 objects, and it doesn't grow over time (measured in M1).
+- **Health transitions follow the same rule** (found in M1). Today a transition goes once it's older
+  than 30 days, even when it's an object's newest: a Deployment healthy for 40 days would then have
+  no health at any T. Now a transition goes once the one after it is older than the window, or, for
+  an object history no longer has any version of, once it is itself older than the window.
 - **The window is per class, as retention is.** Objects that aren't pods are kept 14 days. Pods are
   kept 3 days, because they churn: v1.7 measured about 11 MB a day per 1,000 pods replaced. For a T
   older than the pods' window, the map shows workloads **without pods**. `partial` gets `pods` with
@@ -135,6 +142,11 @@ next.
   than the age limit when the volume fills. Retention records, per cluster and class, the oldest
   moment that is still complete (`completeSince`). `StateAt` and the scrubber use that, not the
   configured age.
+- **A database from v1.7 says where the old rule cut.** The old rule always deleted an object's
+  oldest versions first, so an object whose oldest remaining version isn't version 1 lost some, and
+  its history is whole only from that version on. Migration 003 records that per cluster and class.
+  Whatever else the old rule removed is older than the window, which the first retention run after
+  the upgrade (a minute after startup) records.
 
 ### Engines take `at`
 
@@ -182,23 +194,27 @@ next.
   the map draws: nodes, PersistentVolumes, StorageClasses and GatewayClasses. A reference into
   another namespace, such as an HTTPRoute to a Gateway elsewhere, is read as a single object at T.
   A whole cluster is never rebuilt at once.
-- **Rebuilt states are cached, within a budget.** Typed objects cost about what the cache does: 11
-  to 15 MiB per 1,000 pods. Rebuilt graphs are kept in a small cache per cluster, keyed by
-  `(namespace, T)`, least recently used first out. The proposed cap is 32 MiB for all clusters
-  together, which M1 sets from measurements. A cached state is never changed, so readers share it
-  without locks.
+- **Rebuilt states are cached, within a budget.** Typed objects without `status` cost about 6 MiB
+  per 1,000 (measured in M1: 4.7 MiB for 759 pods and Deployments), a little under what the cache
+  holds. Rebuilt graphs are kept in a small cache per cluster, keyed by `(namespace, T)`, least
+  recently used first out. The cap is 32 MiB for all clusters together, enough for about five
+  namespaces of 1,000 objects; M2 measures the graph's share on top. A cached state is never
+  changed, so readers share it without locks.
 - **Scrubbing doesn't rebuild on every pixel.** The scrubber snaps to moments where something
   changed: a change, a health transition, a gap's edge. Between two such moments the state is the
   same, so a drag over a quiet stretch reuses one rebuild. The cache key is the newest change at or
   before T, not T itself.
-- **Targets, which M1 confirms or adjusts with measurements:**
+- **Targets, kept after M1's measurements:**
 
-  | Target | Proposed |
-  | ------ | -------- |
-  | Rebuild a namespace of 1,000 objects, uncached | ≤ 300 ms on the scenario cluster's node |
-  | A moment that's cached | ≤ 50 ms |
-  | Dragging across 24 hours of a busy namespace | every moment drawn within 500 ms of letting go |
-  | Opscope's memory with the time machine in use | inside the manifest's 256 MiB limit, measured |
+  | Target | Proposed | M1 measured (the store's part) |
+  | ------ | -------- | ------------------------------ |
+  | Rebuild a namespace of 1,000 objects, uncached | ≤ 300 ms on the scenario cluster's node | 27–29 ms to read and decode; the graph comes in M2 |
+  | A moment that's cached | ≤ 50 ms | M2 |
+  | Dragging across 24 hours of a busy namespace | every moment drawn within 500 ms of letting go | M4 |
+  | Opscope's memory with the time machine in use | inside the manifest's 256 MiB limit, measured | 4.7 MiB per rebuilt namespace; M2 measures the server |
+
+  The targets stay as proposed, with room for slower nodes than the Mac these were measured on and
+  for the graph that M2 builds on top.
 
   Together these are the engine plan's "done when" for scrubbing, with the targets it asked this
   record to set.
@@ -351,12 +367,12 @@ evidence points at that version's fields.
 
 | Change | What |
 | ------ | ---- |
-| index `versions_at` on `versions (cluster, namespace, uid, version)` covering `seen, deleted` | `ObjectsAt` without touching the objects it doesn't return. M1 checks the query plan and may adjust it |
-| table `complete` | `(cluster, class)` → the oldest moment retention left complete |
-| table `bookmarks` | `(cluster, id)` → namespace, name, at, created |
+| index `versions_at` on `versions (cluster, namespace, uid, version, seen, deleted)` | `ObjectsAt` finds a namespace's objects and their version at T from the index, and reads an object only for the version it returns |
+| table `complete` | `(cluster, class)` → the oldest moment retention left complete; seeded from what v1.7's rule removed |
 
-Retention's `olderVersion` rule becomes "a newer version exists and was seen before the cutoff".
-That is a query change, not a schema change.
+Bookmarks get their table in M6, in migration 004, with the rest of that phase. Retention's rules
+for versions and transitions become "replaced before the window's start". That is a query change,
+not a schema change.
 
 ### API
 
@@ -378,7 +394,8 @@ off. All of it goes into `docs/api.md`.
 
 Goal: this record is reviewed before the work starts.
 
-- [x] Record written on `docs/time-machine`
+- [x] Record written on ~~`docs/time-machine`~~ `feature/time-machine` (renamed in M1: the branch
+      carries code, and `feature/` is the repository's prefix for that)
 - [x] Reviewed, open questions answered and moved into Decisions
 
 ## Phase M1: State at a time in the store
@@ -386,15 +403,18 @@ Goal: this record is reviewed before the work starts.
 Goal: the store can answer "every object in this namespace at T", completely, for every T it
 claims to cover, and the numbers say whether that's fast enough.
 
-- [ ] `ObjectsAt` and migration 003's index; `CompleteSince`
-- [ ] The retention rule: a version goes once it was replaced before the window. `complete` is
-      written by retention by age and by size
-- [ ] `storetest`: `ObjectsAt` at a version's exact time, between versions, after a deletion, during
-      a gap, before history; retention never leaves a hole inside `completeSince`
-- [ ] Measured on generated histories of 1,000 and 10,000 objects: `ObjectsAt` time, decode time,
+- [x] `ObjectsAt` and migration 003's index; `CompleteSince`
+- [~] The retention rule: a version goes once it was replaced before the window. `complete` is
+      written by retention by age and by size. Health transitions follow the same rule, and an
+      upgraded v1.7 database records where the old rule cut (see notes)
+- [~] `storetest`: `ObjectsAt` at a version's exact time, between versions, after a deletion,
+      ~~during a gap~~, before history; retention never leaves a hole inside `completeSince` (see
+      notes)
+- [x] Measured on generated histories of 1,000 and 10,000 objects: `ObjectsAt` time, decode time,
       memory of the typed objects. These numbers decide keyframes (open question 2), the targets
       table and the cache cap
-- [ ] Measured: extra storage from the retention rule on v1.7's churn scenario
+- [~] Measured: extra storage from the retention rule ~~on v1.7's churn scenario~~ on the generated
+      history, with the bound worked out (see notes)
 
 ## Phase M2: Engines take `at`
 
@@ -449,7 +469,8 @@ Goal: what changed between two moments, on the map and in words.
 
 Goal: moments can be named and a window taken away.
 
-- [ ] Bookmarks: the endpoints, flags on the scrubber, the palette's "Go to bookmark…"
+- [ ] Bookmarks: migration 004's table, `storetest`, the endpoints, flags on the scrubber, the
+      palette's "Go to bookmark…"
 - [ ] The export: the endpoint, "Export this window", `opscope.postmortem/v1`
 - [ ] The no-values test covers the export
 - [ ] On the scenario cluster: every scenario's breaking moment is visible on the health strip, and
@@ -506,3 +527,65 @@ Goal: v1.8.0 is ready to tag.
 - A first draft had `state` and the graph engine importing each other; the engine is now given a
   rebuild function (`SetPast`), as it is given health.
 - All five open questions answered as proposed in review.
+
+### M1: State at a time in the store (2026-12-07)
+
+- **`ObjectsAt(ctx, ObjectsQuery, fn)`** calls `fn` with every object that existed at `At`, as its
+  newest version then, in UID order, filtered by namespaces (`""` for cluster-wide objects) and
+  kinds. A deleted object's newest version is its deletion, so it isn't called. `CompleteSince`
+  answers per class (changes, pods, health): the later of when the cluster's history began and
+  what retention recorded. Both are in `storetest`, so the Postgres backend in v1.9 inherits them.
+- **The query plan is what migration 003 aimed for:** `SEARCH v USING INDEX versions_at
+  (cluster=? AND namespace=?)`, then for each object a search of the primary key for its newest
+  version at T. Reading the rows alone takes 6–7 ms for a namespace whether the cluster's history
+  holds 1,000 or 10,000 objects.
+- **Measured** (`OPSCOPE_STATE_AT_OBJECTS=… go test ./internal/store/sqlite -run StateAtCost -v`,
+  on this Mac). A generated history of objects in namespaces of 1,000 (a third Deployments, the
+  rest pods, both without status), each changed every 12 hours to 5 days over 14 days, a tenth
+  deleted along the way. The moment asked for is day 10:
+
+  | History | Asked for | Objects | Query (rows only) | Decode into typed objects | Total | Typed objects hold |
+  | ------- | --------- | ------- | ----------------- | ------------------------- | ----- | ------------------ |
+  | 1,000 objects, 4,365 versions, 4.6 MiB | one namespace | 754 | 15 ms (6 ms) | 12 ms | 27 ms | 4.7 MiB |
+  | 10,000 objects, 43,447 versions, 45 MiB | one namespace | 759 | 17 ms (7 ms) | 12 ms | 29 ms | 4.7 MiB |
+  | 10,000 objects | one namespace, now | 663 | 12 ms (3 ms) | 11 ms | 22 ms | 3.8 MiB |
+  | 10,000 objects | the whole cluster | 7,545 | 152 ms (68 ms) | 120 ms | 272 ms | 43.8 MiB |
+
+  So: no keyframes (open question 2's fallback isn't needed), the 300 ms target has room for the
+  graph and slower nodes, and the whole-cluster row is why rebuilds stay per namespace: 44 MiB for
+  one moment would be a sixth of the memory limit. Decompressing is about half the query's time.
+- **The retention rule's cost.** On the 10,000-object history at its end, with a 7-day window for
+  objects and 3 days for pods, the old rule would delete 8,070 and 21,250 versions, the new one
+  5,253 and 17,437. The 2,817 and 3,813 kept are 1.65 MiB and 3.28 MiB: one version per object
+  that changed in the window, at most. That is the bound in general: about 0.9 KB for each object
+  that exists, a fixed amount that doesn't grow with time. v1.7's churn scenario (five Job pods a
+  minute) adds almost nothing: a pod that lives a minute has its versions replaced within that
+  minute, so only the pods alive at the window's start keep one more. It wasn't run again on a
+  kind cluster; the generated history and that bound answer the question without a 15-minute run.
+- **Found: health transitions had the same hole.** Retention deleted any transition older than 30
+  days, including an object's newest. A Deployment healthy for 40 days would have had no health at
+  any T, and the Signal engine reading history after a restart would have lost when it became
+  healthy. Transitions now follow the versions' rule, and those of an object history no longer has
+  a version of go once they're older than the window.
+- **Retention by size records what it removes.** It now picks versions by when they were replaced,
+  oldest first (it picked by their own time before), and moves `CompleteSince` past each removed
+  row's replacement. Transitions go by the same order, then resolved occurrences and gaps, and
+  `CompleteSince` for health moves past them. When nothing is left that may go, it stops, as before.
+- **Upgrading from v1.7.** Its rule deleted older versions by their own age, so a database it kept
+  may have holes up to now. It always deleted an object's oldest versions first, so migration 003
+  records, per cluster and class, the newest "first remaining version" among objects that lost
+  some. Everything else the old rule removed is older than the window, and the first retention run
+  under v1.8, a minute after startup, records that. A deleted object whose rows were all removed by
+  size, before the upgrade, leaves no trace; that needed the volume to be 80% full.
+  `TestUpgradeRecordsWhatOldRetentionRemoved` takes a database back to schema 2 and checks it.
+- **Tests.** `ObjectsAt` at a version's exact time, between versions, at a deletion, now, before
+  anything, by namespace and cluster-wide, by kind, in UID order. `CompleteSince` before and after
+  retention, for a cluster younger than the window, after a run with a longer policy, after
+  removing a cluster. `WindowStaysWholeByAge` and `WindowStaysWholeBySize` generate a month of 120
+  objects with health, read every 5 hours before and after retention, and compare every moment
+  `CompleteSince` still covers. With the old rules put back, `WindowStaysWholeByAge` fails at 216
+  moments. "During a gap" isn't a store test: the store doesn't know what a gap means for a
+  moment, so `uncertain` is tested in M2 with `StateAt`.
+- **Fixed on the way:** `TestReopenKeepsHistory` expected schema 2 and now follows the migrations.
+- **Checks:** `make test`, `go vet` (also for Linux), `gofmt`, `go test -race` for the store and the
+  ledger, the frontend's tests.
