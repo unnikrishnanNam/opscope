@@ -62,6 +62,13 @@
   --bad-soft: #f9e1e4;
   --neutral-mark: #8a8378;
 
+  /* Who made a change, in the Change log's icons and chart. At least 3:1
+     on --surface, as graphics need. */
+  --actor-person: #e8590c;
+  --actor-automation: #1d5a85;
+  --actor-controller: #857e73;
+  --actor-unknown: #7a5cb8;
+
   /* Data marks (usage bars, sparklines) stay neutral, so colour means status */
   --data: #3a352d;
   --data-track: #e6e0d6;
@@ -119,6 +126,11 @@
   --bad-mark: #e8506a;
   --bad-soft: #2e181d;
   --neutral-mark: #79746c;
+
+  --actor-person: #f0681e;
+  --actor-automation: #86bfe8;
+  --actor-controller: #a19c93;
+  --actor-unknown: #b59cf0;
 
   --data: #d6d0c5;
   --data-track: #29313b;

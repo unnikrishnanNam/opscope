@@ -181,3 +181,12 @@
     align-items: baseline;
   }
 }
+
+.issue-lkg {
+  display: inline-block;
+  margin-top: var(--space-1);
+  margin-right: var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  color: var(--text-muted);
+}

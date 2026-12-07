@@ -1,0 +1,22 @@
+.actor-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.actor-person {
+  color: var(--actor-person);
+}
+
+.actor-automation {
+  color: var(--actor-automation);
+}
+
+.actor-controller {
+  color: var(--actor-controller);
+}
+
+.actor-unknown {
+  color: var(--actor-unknown);
+}

@@ -47,9 +47,14 @@ type Info struct {
 	Built string `json:"built"`
 	// Partial lists the kinds the detectors couldn't read, and why.
 	Partial []PartialKind `json:"partial"`
-	// HistorySince is how far back signals and health go: when the engine
-	// first read the cluster. Zero for an answer built on request.
+	// HistorySince is how far back signals and health go: when history
+	// began, or without a store when the engine first read the cluster.
+	// Zero for an answer built on request.
 	HistorySince time.Time `json:"historySince,omitzero"`
+	// Stored says signals and health are kept in the history store, so
+	// they carry on across restarts and resolved ones go back as far as
+	// retention keeps them; without it they're in memory, for an hour.
+	Stored bool `json:"stored"`
 }
 
 // PartialKind is a kind the engine couldn't read, with the name index's
@@ -86,6 +91,10 @@ type Engine struct {
 	// SetLogReader). logRead is when each container's log was last read.
 	readLog LogReader
 	logRead map[string]time.Time
+
+	// history is the store's, read back after a restart; nil without one
+	// (see SetHistory).
+	history History
 }
 
 // LogReader opens the last logs.MaxLines lines of a container's log, its
@@ -380,6 +389,7 @@ func (e *Engine) live(cluster string) *liveWorld {
 	e.clusters[cluster] = l
 	l.mu.Lock()
 	e.mu.Unlock()
+	e.restore(cluster, l.w)
 	e.sync(cluster, l)
 	out := l.w.drain()
 	l.mu.Unlock()
@@ -451,6 +461,9 @@ func (e *Engine) sync(cluster string, l *liveWorld) {
 	}
 	l.complete, l.partial = complete, partial
 	l.shared.complete.Store(complete)
+	if complete && l.w.completeAt.IsZero() {
+		l.w.completeAt = e.now()
+	}
 }
 
 func codeOf(k collector.KindStatus) string {
@@ -506,7 +519,7 @@ func (e *Engine) Read(ctx context.Context, cluster string, src resources.Source,
 		l.mu.Lock()
 		if l.complete {
 			defer l.mu.Unlock()
-			return fn(View{l.w, e.now()}, Info{Built: BuiltLive, Partial: slices.Clone(l.partial), HistorySince: l.w.started})
+			return fn(View{l.w, e.now()}, Info{Built: BuiltLive, Partial: slices.Clone(l.partial), HistorySince: l.w.started, Stored: e.history != nil})
 		}
 		l.mu.Unlock()
 	}

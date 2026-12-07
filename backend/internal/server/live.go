@@ -72,7 +72,8 @@ type liveFeed interface {
 //	event: changed     {"resource":"pods","namespaces":["default"]}, at most
 //	                   once a second per resource; no namespaces for
 //	                   cluster-wide kinds. The resource "issues" says
-//	                   the Signal engine's signals or health changed
+//	                   the Signal engine's signals or health changed;
+//	                   "changes", that the ledger wrote changes to history
 //	event: status      {"state":"live","kinds":[{"resource":"pods","mode":"watch"}]},
 //	                   on connecting and whenever the state or a mode changes
 //	event: resync      {}, when changes may have been missed: fetch everything
@@ -223,6 +224,17 @@ func (g *changeGatherer) add(e bus.Event) (resync bool) {
 		g.addIssue(e.Cluster, e.Namespace)
 	case bus.HealthChanged:
 		g.addIssue(e.Cluster, e.Namespace)
+	case bus.HistoryWritten:
+		// The Changes page follows "changes" like a kind, once what it
+		// reads is in the store.
+		if e.Cluster == g.cluster {
+			if g.pending["changes"] == nil {
+				g.pending["changes"] = map[string]bool{}
+			}
+			for _, ns := range e.Namespaces {
+				g.pending["changes"][ns] = true
+			}
+		}
 	case bus.CollectorGap:
 		// Only a gap in what this stream received needs a refetch. Relists
 		// publish what changed as ordinary changes, and an unreachable or

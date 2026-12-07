@@ -326,3 +326,59 @@ and 1 claim not bound.
 ```bash
 kind delete cluster --name opscope-issues
 ```
+
+## Change log
+
+`changes.yaml` sets up a Deployment that reads a ConfigMap and a Secret, a Service in front of it
+and a second Deployment. `changes.sh` then changes them the way people and tools do: kubectl as a
+person would run it, and Helm, Argo CD and the HPA played by their field managers (server-side
+apply as `helm` and `argocd-controller`, a scale as `kube-controller-manager`).
+
+```bash
+kind create cluster --name opscope-changes --kubeconfig /tmp/opscope-changes.kubeconfig
+export KUBECONFIG=/tmp/opscope-changes.kubeconfig
+until kubectl apply -f test/scenarios/changes.yaml; do sleep 2; done
+```
+
+Run Opscope with `OPSCOPE_KUBECONFIG=/tmp/opscope-changes.kubeconfig` and a `DATA_DIR` of its
+own. Once it's up, make the changes while it watches:
+
+```bash
+test/scenarios/changes.sh live
+```
+
+Each change is recorded once, with its actor and tags; the pods and ReplicaSets a rollout makes
+are recorded under their Deployment (`owner`):
+
+| Change                                                    | Actor                                            | Tags                        |
+| --------------------------------------------------------- | ------------------------------------------------ | --------------------------- |
+| `shop`: memory limit 128Mi → 64Mi                         | person · kubectl-edit                            | resources                   |
+| `shop`: image nginx:no-such-tag                           | person · kubectl-set                             | image                       |
+| `shop`: back to nginx:1.27.0                              | person · kubectl                                 | image                       |
+| `shop-config`: key LOG_LEVEL changed                      | automation · helm · release shop                 | config, metadata            |
+| `shop`: restarted                                         | person · kubectl-rollout                         | restart                     |
+| A `shop` pod started with changed `configmap/shop-config` | controller · kubelet                             | config                      |
+| Service `shop`: selector app shop → shopp                 | automation · argocd-controller · app shop        | selector, routing, metadata |
+| `shop`: replicas 2 → 3                                    | controller · kube-controller-manager             | replicas                    |
+| `shop-db`: key api-token added                            | person · kubectl-patch                           | config                      |
+| `worker` deleted, then created                            | unknown, then person · kubectl-client-side-apply | lifecycle                   |
+
+Then stop Opscope, make more changes, and start it again ten minutes later:
+
+```bash
+test/scenarios/changes.sh stopped
+```
+
+After the restart, history has an `opscope_stopped` gap from the last heartbeat to the restart,
+and four changes "between" its ends: `shop` replicas 3 → 2, `shop-config` key FEATURE_CART
+changed, `worker` deleted and ConfigMap `extra` created.
+
+**Growth:** `changes.sh churn 15` runs `changes-churn.yaml` for 15 minutes: five Job pods a minute
+and ten replicas restarted every three minutes. The numbers are in the design record
+(`docs/design/change-log.md`, phase notes C3).
+
+### Clean up
+
+```bash
+kind delete cluster --name opscope-changes
+```

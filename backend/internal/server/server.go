@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"opscope/internal/clusters"
 	"opscope/internal/collector"
 	"opscope/internal/metrics"
+	"opscope/internal/store"
 )
 
 // Config holds the settings the server needs.
@@ -21,6 +23,11 @@ type Config struct {
 	// VolumeUsage turns on reading volume usage from the nodes' kubelets
 	// (OPSCOPE_VOLUME_USAGE). Off, Opscope never calls the node proxy.
 	VolumeUsage bool
+	// Store reports the history store's status for /api/health; nil reports
+	// none.
+	Store func(context.Context) store.Status
+	// History is the history store the Changes page reads; nil without one.
+	History store.Store
 }
 
 // New returns an http.Handler with every route registered.
@@ -29,7 +36,7 @@ func New(cfg Config, manager *clusters.Manager, live *collector.Set, graphs grap
 
 	// API routes. Go 1.22+ lets us put the HTTP method and {placeholders}
 	// in the pattern; handlers read placeholders with r.PathValue("id").
-	mux.HandleFunc("GET /api/health", healthHandler(cfg.Version))
+	mux.HandleFunc("GET /api/health", healthHandler(cfg.Version, cfg.Store))
 
 	mux.HandleFunc("GET /api/clusters", listClusters(manager))
 	mux.HandleFunc("POST /api/clusters", addCluster(manager))
@@ -51,6 +58,13 @@ func New(cfg Config, manager *clusters.Manager, live *collector.Set, graphs grap
 	mux.HandleFunc("GET /api/clusters/{id}/issues", getIssues(manager, issues, live.Source))
 	mux.HandleFunc("GET /api/clusters/{id}/issues/{signal}", getIssue(manager, issues, live.Source))
 	mux.HandleFunc("GET /api/clusters/{id}/health", getHealth(manager, issues, live.Source))
+	// The Change log, and one change with its diff.
+	mux.HandleFunc("GET /api/clusters/{id}/changes", listChanges(manager, live, cfg))
+	mux.HandleFunc("GET /api/clusters/{id}/changes/timeline", changesTimeline(manager, live, cfg))
+	mux.HandleFunc("GET /api/clusters/{id}/changes/{change}", getChange(manager, cfg))
+	// One object's history, and two of its versions side by side.
+	mux.HandleFunc("GET /api/clusters/{id}/history", getHistory(manager, live, graphs, cfg))
+	mux.HandleFunc("GET /api/clusters/{id}/history/diff", getHistoryDiff(manager, cfg))
 
 	// Every object's name, for the command palette (also beats {resource}).
 	mux.HandleFunc("GET /api/clusters/{id}/names", listNames(manager, live))

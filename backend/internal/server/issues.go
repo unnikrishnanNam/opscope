@@ -15,6 +15,10 @@ import (
 // tests.
 type signalReader interface {
 	Read(ctx context.Context, cluster string, src resources.Source, q resources.Query, fn func(signals.View, signals.Info) error) error
+	// What's in history beyond memory, when there's a store.
+	Transitions(ctx context.Context, cluster, uid string, live []signals.Transition) []signals.Transition
+	Resolved(ctx context.Context, cluster string, f signals.Filter, live []signals.Signal) []signals.Signal
+	StoredSignal(ctx context.Context, cluster, id string) (signals.Signal, bool)
 }
 
 // attention is a View as the overview counts it (resources.Attention).
@@ -78,8 +82,9 @@ type issuesAnswer struct {
 
 // GET /api/clusters/{id}/issues?namespace=&severity=&type=&kind=&state=
 //
-// The Issues feed: open signals (state=open, the default) or those
-// resolved in the last hour (state=resolved), grouped by workload. type
+// The Issues feed: open signals (state=open, the default) or resolved ones
+// (state=resolved: from history as far back as retention keeps it, or the
+// last hour without a store), grouped by workload. type
 // takes several, comma-separated; kind is the URL name ("deployments").
 func getIssues(manager *clusters.Manager, issues signalReader, sources func(*clusters.Cluster) resources.Source) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -101,23 +106,36 @@ func getIssues(manager *clusters.Manager, issues signalReader, sources func(*clu
 			types = strings.Split(t, ",")
 		}
 		var out issuesAnswer
+		filter := signals.Filter{Namespace: namespace, State: state, Severity: q.Get("severity"), Resource: q.Get("kind")}
+		var open, resolved, listed []signals.Signal
 		err := issues.Read(r.Context(), cluster.ID, sources(cluster), resources.Query{Namespace: namespace}, func(v signals.View, info signals.Info) error {
 			out.Info = info
-			out.Open = len(signals.GroupSignals(v.Signals(signals.Filter{Namespace: namespace, State: signals.Open})))
-			out.Resolved = len(signals.GroupSignals(v.Signals(signals.Filter{Namespace: namespace, State: signals.Resolved})))
-			var picked []signals.Signal
-			for _, s := range v.Signals(signals.Filter{Namespace: namespace, State: state, Severity: q.Get("severity"), Resource: q.Get("kind")}) {
-				if len(types) == 0 || slices.Contains(types, s.Type) {
-					picked = append(picked, s)
-				}
-			}
-			out.Groups = signals.GroupSignals(picked)
+			open = v.Signals(signals.Filter{Namespace: namespace, State: signals.Open})
+			resolved = v.Signals(signals.Filter{Namespace: namespace, State: signals.Resolved})
+			listed = v.Signals(filter)
 			return nil
 		})
 		if err != nil {
 			writeClusterError(w, err, cluster)
 			return
 		}
+		// Resolved signals go back as far as history does, when there's a
+		// store; memory holds the last hour.
+		if out.Built == signals.BuiltLive {
+			resolved = issues.Resolved(r.Context(), cluster.ID, signals.Filter{Namespace: namespace}, resolved)
+			if state == signals.Resolved {
+				listed = issues.Resolved(r.Context(), cluster.ID, filter, listed)
+			}
+		}
+		out.Open = len(signals.GroupSignals(open))
+		out.Resolved = len(signals.GroupSignals(resolved))
+		var picked []signals.Signal
+		for _, s := range listed {
+			if len(types) == 0 || slices.Contains(types, s.Type) {
+				picked = append(picked, s)
+			}
+		}
+		out.Groups = signals.GroupSignals(picked)
 		if out.Groups == nil {
 			out.Groups = []signals.Group{}
 		}
@@ -130,7 +148,8 @@ func getIssues(manager *clusters.Manager, issues signalReader, sources func(*clu
 
 // GET /api/clusters/{id}/issues/{signal}
 //
-// One signal, open or resolved in the last hour, with all its evidence.
+// One signal, open or resolved, with all its evidence: from history when
+// it's no longer in memory.
 func getIssue(manager *clusters.Manager, issues signalReader, sources func(*clusters.Cluster) resources.Source) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cluster, ok := findCluster(w, r, manager)
@@ -143,11 +162,14 @@ func getIssue(manager *clusters.Manager, issues signalReader, sources func(*clus
 			s, found = v.Signal(r.PathValue("signal"))
 			return nil
 		})
+		if err == nil && !found {
+			s, found = issues.StoredSignal(r.Context(), cluster.ID, r.PathValue("signal"))
+		}
 		switch {
 		case err != nil:
 			writeClusterError(w, err, cluster)
 		case !found:
-			writeError(w, http.StatusNotFound, "no such signal, open or resolved in the last hour")
+			writeError(w, http.StatusNotFound, "no such signal, open or in history")
 		default:
 			writeJSON(w, http.StatusOK, s)
 		}
@@ -183,7 +205,7 @@ func getHealth(manager *clusters.Manager, issues signalReader, sources func(*clu
 			namespace = ""
 		}
 		var out healthAnswer
-		found := false
+		found, uidFound := false, ""
 		err := issues.Read(r.Context(), cluster.ID, sources(cluster), resources.Query{Namespace: namespace}, func(v signals.View, info signals.Info) error {
 			out.Info = info
 			uid, ok := v.Find(resource, namespace, name)
@@ -196,8 +218,12 @@ func getHealth(manager *clusters.Manager, issues signalReader, sources func(*clu
 			}
 			out.Signals = v.Signals(signals.Filter{UID: uid})
 			out.Transitions = v.Transitions(uid)
+			uidFound = uid
 			return nil
 		})
+		if err == nil && found && out.Built == signals.BuiltLive {
+			out.Transitions = issues.Transitions(r.Context(), cluster.ID, uidFound, out.Transitions)
+		}
 		switch {
 		case err != nil:
 			writeClusterError(w, err, cluster)

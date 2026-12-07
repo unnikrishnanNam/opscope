@@ -2,6 +2,7 @@ package signals
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"sort"
 	"sync"
@@ -64,6 +65,14 @@ type world struct {
 	logs      map[string]map[string]LogFinding // pod UID → container → what its log said (setLog)
 	lastTimed time.Time
 	started   time.Time // when this world was first given objects: how far back history goes
+
+	// After a restart (restore): the signals that were open when Opscope
+	// stopped, until each is found open again (and continues) or the world
+	// has been complete for resolveAfter without it (and is closed
+	// "between" the stop and now).
+	restored   map[string]Signal
+	stoppedAt  time.Time // when Opscope last stopped, from history
+	completeAt time.Time // when the world first had every kind it can read
 
 	out []bus.Event // to publish once the engine lets go of its lock
 }
@@ -369,14 +378,20 @@ func (w *world) apply(uid, resource string, obj runtime.Object, f Found, now tim
 	}
 
 	since := f.Since
-	if since.IsZero() {
+	continued := false
+	if r, ok := w.restored[id]; ok {
+		// Open when Opscope stopped, and open again: the same occurrence.
+		since, continued = r.FirstSeen, true
+		delete(w.restored, id)
+		delete(w.pending, id)
+	} else if since.IsZero() {
 		if p, ok := w.pending[id]; ok {
 			since = p.since
 		} else if !w.onRequest {
 			since = now
 		}
 	}
-	if !since.IsZero() && now.Sub(since) < t.Wait {
+	if !continued && !since.IsZero() && now.Sub(since) < t.Wait {
 		w.pending[id] = pendingSignal{uid: uid, typ: f.Type, since: since}
 		return
 	}
@@ -394,7 +409,8 @@ func (w *world) apply(uid, resource string, obj runtime.Object, f Found, now tim
 		w.byUID[uid] = map[string]bool{}
 	}
 	w.byUID[uid][id] = true
-	w.out = append(w.out, bus.SignalRaised{Cluster: w.cluster, ID: id, UID: uid, Namespace: s.Resource.Namespace, Type: s.Type, Severity: severity, At: now})
+	w.out = append(w.out, bus.SignalRaised{Cluster: w.cluster, ID: id, UID: uid, Namespace: s.Resource.Namespace, Type: s.Type,
+		Severity: severity, At: now, Signal: w.snapshot(id)})
 }
 
 // resolve closes a signal.
@@ -412,7 +428,8 @@ func (w *world) resolve(id string, now time.Time) {
 	if len(w.byUID[uid]) == 0 {
 		delete(w.byUID, uid)
 	}
-	w.out = append(w.out, bus.SignalResolved{Cluster: w.cluster, ID: id, UID: uid, Namespace: s.Resource.Namespace, Type: s.Type, At: now})
+	w.out = append(w.out, bus.SignalResolved{Cluster: w.cluster, ID: id, UID: uid, Namespace: s.Resource.Namespace, Type: s.Type,
+		At: now, Signal: w.snapshot(id)})
 	if _, exists := w.resourceOf[uid]; exists {
 		w.updateHealth(uid, now)
 	}
@@ -454,6 +471,44 @@ func (w *world) tick(now time.Time) {
 			delete(w.signals, id)
 		}
 	}
+	if len(w.restored) > 0 && !w.completeAt.IsZero() && now.Sub(w.completeAt) >= resolveAfter {
+		w.closeRestored(now)
+	}
+}
+
+// closeRestored closes the signals that were open when Opscope stopped and
+// haven't been found since: they went away while it wasn't running,
+// somewhere between the stop and now. One still waiting out its type's
+// Wait is left to open, and continue.
+func (w *world) closeRestored(now time.Time) {
+	for _, id := range sortedKeys(w.restored) {
+		if _, waiting := w.pending[id]; waiting {
+			continue
+		}
+		r := w.restored[id]
+		delete(w.restored, id)
+		r.State, r.Stale = Resolved, false
+		at := now
+		r.Resolved = &at
+		w.signals[id] = &r
+		from := w.stoppedAt
+		if from.IsZero() || from.Before(r.LastSeen) {
+			from = r.LastSeen
+		}
+		r.ResolvedFrom = &from
+		w.out = append(w.out, bus.SignalResolved{Cluster: w.cluster, ID: id, UID: r.Resource.UID, Namespace: r.Resource.Namespace,
+			Type: r.Type, At: now, From: from, Signal: w.snapshot(id)})
+	}
+}
+
+// snapshot is a signal as JSON, for the bus.
+func (w *world) snapshot(id string) json.RawMessage {
+	s, ok := w.signal(id)
+	if !ok {
+		return nil
+	}
+	b, _ := json.Marshal(s)
+	return b
 }
 
 // updateHealth works out an object's health from its open signals and
@@ -491,7 +546,7 @@ func (w *world) updateHealth(uid string, now time.Time) {
 		next.Since = now
 		w.record(Transition{UID: uid, From: prev.State, To: state, At: now, Signals: ids})
 		w.out = append(w.out, bus.HealthChanged{Cluster: w.cluster, UID: uid, Namespace: refOf(resource, w.objects[resource][uid]).Namespace,
-			From: prev.State, To: state, At: now})
+			From: prev.State, To: state, At: now, Signals: slices.Clone(ids)})
 	}
 	w.health[uid] = next
 	h := next

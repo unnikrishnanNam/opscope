@@ -66,6 +66,9 @@ type Signal struct {
 	Count     int64      `json:"count"`              // what the type counts: restarts, events; at least 1
 	State     string     `json:"state"`              // open, resolving, resolved
 	Resolved  *time.Time `json:"resolved,omitempty"`
+	// ResolvedFrom is set when it went away while Opscope wasn't running:
+	// it resolved somewhere between ResolvedFrom and Resolved.
+	ResolvedFrom *time.Time `json:"resolvedFrom,omitempty"`
 	// Stale is set while the object's kind is behind a collector gap: the
 	// signal stays open, but hasn't been checked again since.
 	Stale    bool       `json:"stale,omitempty"`

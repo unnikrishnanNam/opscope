@@ -1,0 +1,42 @@
+# Pods coming and going, to measure how fast the Change log grows
+# (README.md, "Change log"): a CronJob that runs five pods a minute, and
+# ten replicas that changes.sh churn restarts every three minutes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tick
+  namespace: changes-test
+spec:
+  schedule: "* * * * *"
+  jobTemplate:
+    spec:
+      parallelism: 5
+      completions: 5
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: tick
+              image: nginx:1.27.0
+              command: ["sh", "-c", "sleep 5"]
+              resources:
+                requests: { cpu: 10m, memory: 16Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet
+  namespace: changes-test
+spec:
+  replicas: 10
+  selector:
+    matchLabels: { app: fleet }
+  template:
+    metadata:
+      labels: { app: fleet }
+    spec:
+      containers:
+        - name: fleet
+          image: nginx:1.27.0
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }

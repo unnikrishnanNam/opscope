@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { age } from "../format.js";
+import { historyLink } from "../pages/historyRequest.js";
 import { detailPath } from "../sections.js";
 import Evidence from "./Evidence.jsx";
 import { ChevronDownIcon, ChevronRightIcon, ErrorIcon, InfoIcon, SuccessIcon, WarningIcon } from "./icons.jsx";
@@ -16,6 +17,8 @@ import "./IssueList.css";
 //   showNamespace  name each object's namespace (across namespaces)
 //   open           the ID of a row to open and scroll to (?signal=)
 //   hideObject     leave out each row's object, on that object's own page
+//   stored         history is kept: open rows on a workload, or its pods,
+//                  link to "Diff vs last known good"
 
 export const SEVERITY = {
   critical: { icon: ErrorIcon, label: "Critical", tone: "bad" },
@@ -23,7 +26,7 @@ export const SEVERITY = {
   info: { icon: InfoIcon, label: "Info", tone: "info" },
 };
 
-export default function IssueList({ groups, clusterId, search = "", showNamespace = false, open, hideObject = false }) {
+export default function IssueList({ groups, clusterId, search = "", showNamespace = false, open, hideObject = false, stored = false }) {
   const [opened, setOpened] = useState(() => new Set(open ? [open] : []));
   useEffect(() => {
     if (!open) return;
@@ -50,6 +53,7 @@ export default function IssueList({ groups, clusterId, search = "", showNamespac
           onToggle={() => toggle(g.id)}
           highlighted={g.id === open}
           hideObject={hideObject}
+          stored={stored}
         />
       ))}
     </ul>
@@ -76,7 +80,7 @@ export function asGroups(signals) {
     }));
 }
 
-function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle, highlighted, hideObject }) {
+function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle, highlighted, hideObject, stored }) {
   const panelId = useId();
   const sev = SEVERITY[g.severity] ?? SEVERITY.info;
   const one = g.signals.length === 1 ? g.signals[0] : null;
@@ -115,6 +119,7 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
           )}
         </div>
         <p className="issue-message">{one ? one.message : g.signals[0].message}</p>
+        {stored && !resolved && <LastKnownGoodLink g={g} clusterId={clusterId} search={search} />}
         <button type="button" className="issue-toggle" aria-expanded={isOpen} aria-controls={panelId} onClick={onToggle}>
           {isOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
           {one ? `Read from (${evidenceCount})` : `Each pod (${evidenceCount})`}
@@ -141,7 +146,16 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
       </div>
       <div className="issue-meta">
         {resolved ? (
-          <span title={new Date(latest(g.signals)).toLocaleString()}>resolved {age(latest(g.signals))} ago</span>
+          whileStopped(g.signals) ? (
+            // It went away while Opscope wasn't running: somewhere in between.
+            <span
+              title={`Resolved between ${new Date(earliestFrom(g.signals)).toLocaleString()} and ${new Date(latest(g.signals)).toLocaleString()}`}
+            >
+              resolved while Opscope was stopped
+            </span>
+          ) : (
+            <span title={new Date(latest(g.signals)).toLocaleString()}>resolved {age(latest(g.signals))} ago</span>
+          )
         ) : (
           // Unknown when it was worked out on request, with no history.
           g.firstSeen && <span title={`Since ${new Date(g.firstSeen).toLocaleString()}`}>for {age(g.firstSeen)}</span>
@@ -152,9 +166,36 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
   );
 }
 
+// LastKnownGoodLink: on an open issue with a workload (its own, or its
+// pods'), "Diff vs last known good" opens that workload's History tab with
+// its last known good beside now.
+const WORKLOADS = ["deployments", "statefulsets", "daemonsets"];
+function LastKnownGoodLink({ g, clusterId, search }) {
+  const r = g.signals[0].resource;
+  const w = WORKLOADS.includes(r.resource) ? r : (g.owner ?? g.signals[0].owner);
+  if (!w || !WORKLOADS.includes(w.resource)) return null;
+  const to = detailPath(clusterId, w.resource, w.namespace, w.name);
+  if (!to) return null;
+  return (
+    <Link className="issue-lkg" to={historyLink(to, search, { compare: "lkg" })}>
+      Diff {w.kind} {w.name} vs its last known good
+    </Link>
+  );
+}
+
 // latest is when the last of a group's signals resolved.
 function latest(signals) {
   return signals.map((s) => s.resolved).sort().at(-1);
+}
+
+// whileStopped: every signal in the group went away while Opscope wasn't
+// running, so all that's known is a span (resolvedFrom to resolved).
+function whileStopped(signals) {
+  return signals.every((s) => s.resolvedFrom);
+}
+
+function earliestFrom(signals) {
+  return signals.map((s) => s.resolvedFrom).sort()[0];
 }
 
 // ObjectLink: "Deployment web", linked to its page when Opscope has one.

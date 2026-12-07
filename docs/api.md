@@ -52,10 +52,37 @@ or "turned off" from an error:
 ### `GET /api/health`
 
 ```json
-{ "status": "ok", "version": "v1.6.0" }
+{
+  "status": "ok",
+  "version": "v1.7.0",
+  "store": {
+    "backend": "embedded",
+    "state": "ok",
+    "path": "/data/opscope.db",
+    "schema": 1,
+    "size": 4194304,
+    "filesystem": 1063256064,
+    "since": "2026-12-05T10:00:00Z",
+    "persistence": "volume",
+    "retained": { "byAge": 0, "bySize": 0 }
+  }
+}
 ```
 
 Used by the Kubernetes liveness and readiness probes. It doesn't contact any cluster.
+
+`store` is the history store (see [Configuration](deployment.md#configuration)):
+
+- `state`: `ok`; `off` (`OPSCOPE_STORE=off`); or `unavailable`, with `reason` saying why (the data
+  folder can't be written, or the database was written by a newer version of Opscope, which is
+  left as it is). Opscope stays healthy either way: it runs without history.
+- `size` and `filesystem`: the database's size and its filesystem's, in bytes.
+- `since`: when the database was made. History goes back no further.
+- `persistence`: whether the data folder outlives the pod or container: `volume` (a
+  PersistentVolumeClaim or a Docker volume), `empty_dir` (lost when the pod is replaced),
+  `container` (lost with the container), or `unknown`.
+- `retained.bySize`: how many of the oldest rows the last retention run deleted to stay under the
+  size cap.
 
 ## Clusters
 
@@ -161,6 +188,7 @@ cluster: what the overview's counts are made of.
   "built": "live",
   "partial": [{ "resource": "gateways", "code": "not_installed", "reason": "not installed" }],
   "historySince": "2026-11-16T14:53:38Z",
+  "stored": true,
   "kinds": { "pods": 11, "deployments": 3, "services": 2 },
   "types": { "crash_loop": 2, "replicas_unavailable": 3, "selector_matches_nothing": 1 }
 }
@@ -169,7 +197,12 @@ cluster: what the overview's counts are made of.
 `built` is `live` when the Signal engine keeps the cluster up to date from its watch cache, and
 `on_request` when the answer was worked out for this request (live data off, or the cache still on
 its first list): then there's no history, so `historySince` and signals' `firstSeen` are left out,
-and containers' logs aren't read. `partial` lists the kinds
+and containers' logs aren't read. `stored` is `true` when signals and health are kept in the
+history store: they carry on when Opscope restarts (a signal still open is the same occurrence,
+with the same `firstSeen`), `historySince` is when the cluster's history began, and resolved
+signals go back as far as retention keeps them (30 days by default). Without a store
+(`OPSCOPE_STORE=off`, or `/data` not writable) they're in memory, and resolved ones are kept for an
+hour. `partial` lists the kinds
 the detectors couldn't read, as the graph's answers do. Without the Secret role there are no
 certificate checks; without Gateway API, no route or Gateway signals.
 
@@ -177,7 +210,8 @@ certificate checks; without Gateway API, no route or Gateway signals.
 
 The Issues feed: the Signal engine's signals, a workload's pods grouped. Query parameters, all
 optional: `namespace`; `state` (`open`, the default, with open and going-away signals, or
-`resolved`, those resolved in the last hour); `severity` (`critical`, `warning` or `info`); `type`,
+`resolved`: from history when `stored`, the newest 1,000, else those resolved in the last hour);
+`severity` (`critical`, `warning` or `info`); `type`,
 one or more signal types, comma-separated; `kind`, the objects' kind by URL name
 (`deployments`).
 
@@ -186,6 +220,7 @@ one or more signal types, comma-separated; `kind`, the objects' kind by URL name
   "built": "live",
   "partial": [],
   "historySince": "2026-11-17T14:54:10Z",
+  "stored": true,
   "open": 27,
   "resolved": 1,
   "groups": [
@@ -228,21 +263,24 @@ A group is one signal, or the signals of one type on several pods of one workloa
 worst first, then newest. `open` and `resolved` count the groups in `namespace` on either tab,
 whatever the other filters. A signal's `id` is derived from its cluster, object UID and type, so it
 stays the same across restarts. `state` is `open`, `resolving` (its condition went away less than a
-minute ago) or `resolved` (with `resolved`, when); `stale` is set while Opscope has missed changes
+minute ago) or `resolved` (with `resolved`, when; and `resolvedFrom` when it went away while
+Opscope was stopped, so it resolved somewhere between the two); `stale` is set while Opscope has missed changes
 to the object's kind and hasn't read it again. `evidence` says what the signal was read from:
 `source` is `field` (`field`, `value`), `event` (`event`: `uid`, `reason`, `count`, `lastSeen`),
 `log` (`pattern` and `matches`, or `value`; never a log line) or `metric` (`field`, `value`).
-`built`, `partial` and `historySince` are as for `/health/counts`. The signal types are listed in
+`built`, `partial`, `historySince` and `stored` are as for `/health/counts`. The signal types are listed in
 `docs/design/issues.md` ("Vocabulary").
 
 ### `GET /api/clusters/{id}/issues/{signal}`
 
-One signal by its `id`, open or resolved in the last hour, with all its evidence; `404` otherwise.
+One signal by its `id`, open or resolved, with all its evidence: its newest occurrence from
+history when it's no longer in memory; `404` otherwise.
 
 ### `GET /api/clusters/{id}/health?resource=&namespace=&name=`
 
 One object's health, its signals (open, going away, and resolved in the last hour) and how its
-health changed since Opscope started:
+health changed: from history when `stored`, as far back as retention keeps it, else since Opscope
+started:
 
 ```json
 {
@@ -256,6 +294,192 @@ health changed since Opscope started:
 
 `health` is `null` for a kind no detector reads, and for an object Opscope doesn't hold.
 `resource` must be a kind Opscope knows (`400` otherwise).
+
+### `GET /api/clusters/{id}/changes`
+
+The Change log: every change Opscope saw to the cluster's objects, newest first, a page at a time,
+from the history store. Query parameters, all optional: `namespace`; `kind`, `actor` (`person`,
+`automation`, `controller`, `unknown`), `risk` (tags) and `op` (`created`, `updated`, `deleted`,
+`effective`), each one or more, comma-separated; `since` and `until`, RFC 3339 times or a span back
+from now (`1h`, `24h`, `7d`); `pods=true`, to list changes to objects others control (pods,
+ReplicaSets, a CronJob's Jobs) as rows of their own; `q`, changes whose object's name, namespace
+or kind, summary or actor contains it, in any case; `limit` (100 by default, at most 200); and
+`cursor`, the previous page's `next`.
+
+```json
+{
+  "stored": true,
+  "recording": true,
+  "historySince": "2026-12-06T09:12:40Z",
+  "partial": [{ "resource": "secrets", "reason": "not allowed" }],
+  "rows": [
+    {
+      "id": "6b2f0e…",
+      "cluster": "lab",
+      "resource": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+      "op": "updated",
+      "version": 4,
+      "resourceVersion": "48211",
+      "seen": "2026-12-06T10:02:11Z",
+      "actor": {
+        "class": "automation",
+        "managers": ["helm"],
+        "source": { "tool": "helm", "name": "shop" },
+        "evidence": ["managedFields: helm Apply at 2026-12-06T10:02:11Z", "meta.helm.sh/release-name: shop"]
+      },
+      "risk": ["image", "resources"],
+      "summary": "image web:1.4 → web:1.5, cpu limit 200m → 500m",
+      "children": [
+        { "id": "…", "resource": { "resource": "replicasets", "kind": "ReplicaSet", "name": "web-7cdddb7cc9", "…": "…" }, "owner": { "…": "…" }, "op": "created", "summary": "created", "…": "…" },
+        { "id": "…", "resource": { "resource": "pods", "kind": "Pod", "name": "web-7cdddb7cc9-2nmgq", "…": "…" }, "op": "effective", "summary": "web started with changed configmap/web-config", "…": "…" }
+      ],
+      "after": {
+        "to": "failing",
+        "at": "2026-12-06T10:03:02Z",
+        "signal": { "id": "…", "type": "replicas_unavailable", "severity": "critical", "message": "0 of 3 replicas ready", "resource": { "…": "…" } }
+      }
+    }
+  ],
+  "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }],
+  "next": "MTc2NDk…"
+}
+```
+
+A row is one change: `op` is `created`, `updated`, `deleted`, or `effective` (what a container
+started with, when that differed from its last start). `actor` says who made it, from the object's
+`managedFields`: `class` is `person` (kubectl, k9s), `automation` (Helm, Argo CD, Flux, Terraform),
+`controller` (the cluster's own) or `unknown`, with the `managers` behind it, the release or
+application it came from (`source`), and the entries it was read from (`evidence`). It names a
+program, never a user. `risk` lists the change's tags (`docs/design/change-log.md`, "Risk tags").
+`between` (`from`, `to`) is set on a change made while Opscope wasn't watching: it happened
+somewhere in that span. Lists leave the diff out.
+
+A change to a Deployment, StatefulSet, DaemonSet, CronJob or Job has under it, in `children`
+(oldest first), the changes to the objects it controls that followed it, up to its next change or
+15 minutes: a rollout's ReplicaSet and pods, what their containers started with. Each is under
+one change only, whatever the page or filter. At most 100; `moreChildren` says there were more.
+Those changes aren't rows of their own.
+
+`after` is set on a created or updated row whose object's health got worse (to `degraded` or
+`failing`) after it, before its next change or within 15 minutes: when, and the signal that made it
+so (the worst, if there were several; with `resolved` once it cleared). It says what followed the
+change, not that the change caused it.
+
+`gaps` are the times in the page's span when Opscope wasn't watching (`opscope_stopped`,
+`stopped`, `unreachable`), may have missed changes (`relist`, `subscriber_lagged`,
+`store_behind`; with `resource` when it was one kind), or when the cluster's ID began pointing at a
+different cluster (`cluster_replaced`). `stored` is `false` without a history store, with `reason`
+saying why, and no rows; `recording` is `false` while changes aren't being recorded (live data
+off, or the cluster not watched yet), with `reason`. `partial` lists the kinds Opscope can't read,
+whose changes aren't recorded.
+
+### `GET /api/clusters/{id}/changes/timeline`
+
+The Changes page's chart: how many changes `/changes` would list over a range, by actor class, in
+about 48 buckets of a round length. It takes the same filters as `/changes` (but `limit` and
+`cursor`). The range runs from `since` (or when history began, if that's later, or with no `since`)
+to `until` (or now).
+
+```json
+{
+  "stored": true,
+  "from": "2026-12-05T10:30:00Z",
+  "to": "2026-12-06T10:30:00Z",
+  "historySince": "2026-11-30T08:00:00Z",
+  "step": 1800,
+  "buckets": [
+    {
+      "from": "2026-12-05T10:30:00Z", "person": 1, "automation": 0, "controller": 2, "unknown": 0,
+      "top": [{ "id": "…", "resource": { "…": "…" }, "op": "updated", "seen": "2026-12-05T10:41:12Z", "actor": { "class": "person", "managers": ["kubectl-set"] }, "summary": "image web:1 → web:2" }]
+    }
+  ],
+  "total": 38,
+  "issues": [{ "signal": "…", "type": "replicas_unavailable", "severity": "critical", "opened": "2026-12-06T10:03:02Z", "resource": { "…": "…" }, "message": "0 of 3 replicas ready" }],
+  "gaps": [{ "cluster": "lab", "from": "2026-12-06T02:10:00Z", "to": "2026-12-06T02:40:00Z", "reason": "opscope_stopped" }]
+}
+```
+
+`step` is a bucket's length in seconds. Buckets start on a round time (10:30, not 10:31:07), so the
+first one reaches back before `from` to its start. Each bucket's `top` names up to 3 of its changes
+for the chart's hover card, as `/changes` lists them without children: people's and tools' first,
+then the newest. Only the newest 1,000 changes of the range are named; a bucket older than those has
+its counts but no `top`. `issues` are the warning and critical issues that opened in the range (in
+the namespace, if one is given; the other filters don't apply to them). Without a history store,
+`stored` is `false` and the rest is empty.
+
+### `GET /api/clusters/{id}/changes/{change}`
+
+One change by its `id`, with its diff: `diff` lists each changed `field` with its `path`
+(`spec.template.spec.containers[web].image`, lists by their key), `op` (`add`, `remove`, `change`)
+and its `old` and `new` values. A ConfigMap's or Secret's keys have no values: only that they
+changed. `404` for an ID that isn't in history.
+
+### `GET /api/clusters/{id}/history?resource=&namespace=&name=&uid=`
+
+One object's history, for its detail page's History tab: its versions, newest first, each with the
+change that made it (none for the first one Opscope saw); its health transitions and the gaps since
+it was first seen; and its last known good.
+
+```json
+{
+  "stored": true,
+  "recording": true,
+  "historySince": "2026-12-06T09:12:40Z",
+  "object": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+  "deleted": false,
+  "versions": [
+    { "version": 7, "seen": "2026-12-06T10:02:11Z", "change": { "id": "…", "op": "updated", "summary": "image web:1.4 → web:1.5", "…": "…" } },
+    { "version": 6, "seen": "2026-12-06T09:31:23Z", "lkg": true, "change": { "…": "…" } },
+    { "version": 1, "seen": "2026-12-06T09:12:40Z" }
+  ],
+  "changes": [{ "id": "…", "op": "effective", "summary": "web started with image sha256:4f1a2b3c4d5e", "…": "…" }],
+  "transitions": [{ "uid": "…", "from": "healthy", "to": "failing", "at": "2026-12-06T10:04:00Z", "signals": ["…"] }],
+  "gaps": [],
+  "lastChange": { "id": "…", "op": "updated", "summary": "image web:1.4 → web:1.5", "actor": { "managers": ["helm"], "…": "…" }, "…": "…" },
+  "lkg": { "version": 6, "seen": "2026-12-06T09:31:23Z" },
+  "predecessors": [{ "uid": "…", "seen": "2026-12-06T08:02:00Z", "deleted": true }]
+}
+```
+
+`object` is the object that has the name now, or the last one that had it; `uid` picks an earlier
+one from `predecessors` (a Deployment deleted and made again is two histories). `changes` are those
+with no version of their own: what containers started with, and an image tag that moved to a new
+digest. `lastChange` is the newest change that isn't a container start, for "changed … ago by …".
+
+`lkg` is a Deployment's, StatefulSet's or DaemonSet's last known good: the newest version that was
+healthy for five minutes in a row while it was current, with its pods healthy too; time Opscope
+wasn't watching counts as unknown. Without one, `lkg` has a `reason`. A pod has its workload's, with
+the workload in `workload`. A ConfigMap or Secret has `usedBy`: each workload that uses it (from the
+graph's `references` edges, pods followed to their workloads), with that workload's `lkg` and the
+`keys` changed since (paths and ops, never values). `stored`, `recording` and `reason` are as for
+`/changes`; without a store, `object` is null.
+
+### `GET /api/clusters/{id}/history/diff?resource=&namespace=&name=&from=&to=&uid=`
+
+Two versions of one object side by side. `to` is a version number, or `current` (the default, the
+newest); `from` a version number, or `lkg` for a workload's last known good (`400` for other kinds,
+`404` when there's none); without `from`, the version before `to`.
+
+```json
+{
+  "object": { "uid": "…", "resource": "deployments", "kind": "Deployment", "namespace": "shop", "name": "web" },
+  "from": { "version": 6, "seen": "2026-12-06T09:31:23Z", "lkg": true },
+  "to": { "version": 7, "seen": "2026-12-06T10:02:11Z" },
+  "fields": [{ "path": "spec.template.spec.containers[web].image", "op": "change", "old": "web:1.4", "new": "web:1.5" }],
+  "rows": [
+    { "op": "skip", "count": 22, "leftLine": 1, "rightLine": 1 },
+    { "op": "same", "left": "      containers:", "right": "      containers:", "leftLine": 23, "rightLine": 23 },
+    { "op": "changed", "left": "      - image: web:1.4", "right": "      - image: web:1.5", "leftLine": 24, "rightLine": 24 }
+  ]
+}
+```
+
+`rows` are the two versions as YAML, lined up: `same`, `changed` (a line on each side), `removed`
+(left only), `added` (right only), and `skip` for `count` unchanged lines left out; only three
+lines are kept either side of a change. A ConfigMap's or Secret's values show as
+`(value not kept)`, or `(value not kept, changed)` where the key's value differs between the two:
+history keeps only keyed hashes, and never shows them. `404` when history doesn't have a version
+(retention may have removed it).
 
 ### `GET /api/clusters/{id}/names`
 
@@ -394,7 +618,7 @@ data: {}
 | Event       | When                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------ |
 | `status`    | First, and whenever `state` or a kind's mode changes; `/live` without counts or errors      |
-| `changed`   | Objects of `resource` were added, changed or deleted, in `namespaces` (left out for cluster-wide kinds); at most once a second per resource. `"resource":"issues"` means a signal opened or resolved, or an object's health changed, in those namespaces |
+| `changed`   | Objects of `resource` were added, changed or deleted, in `namespaces` (left out for cluster-wide kinds); at most once a second per resource. `"resource":"issues"` means a signal opened or resolved, or an object's health changed, in those namespaces; `"resource":"changes"`, that changes in those namespaces are in history, for the Changes page |
 | `resync`    | Changes may have been missed (the stream fell behind): fetch everything again              |
 | `heartbeat` | Every 15 seconds, so proxies keep the connection and a client can tell it's alive          |
 

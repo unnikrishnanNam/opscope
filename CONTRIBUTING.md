@@ -26,8 +26,12 @@ issue first.
   reached through a port-forward in a cluster. Secret values are fetched one key at a time and never
   cached; logs are never cached.
 - **Few dependencies.** The Go standard library and the Kubernetes client libraries on the
-  backend; React, React Router and two bundled fonts on the frontend, with plain CSS. A new runtime
-  dependency needs a clear reason.
+  backend, plus [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite) for the history store;
+  React, React Router and two bundled fonts on the frontend, with plain CSS. A new runtime
+  dependency needs a clear reason. SQLite's is in
+  [the change log's design record](docs/design/change-log.md#the-store): the history's queries
+  are relational, the same SQL serves the Postgres backend later, and the pure-Go driver keeps the
+  image a static binary.
 - **One image.** The Go server serves both the API (`/api/*`) and the built web UI.
 - **No built-in cluster.** Clusters come from the environment, the pod's service account, or the UI.
   Opscope never reads `~/.kube/config` on its own.
@@ -119,6 +123,7 @@ only in development and is left out of production builds.
 ```
 backend/                  Go server
   main.go                 entry point: reads env vars, loads clusters, serves, shuts down cleanly
+  store.go                opens the history store and keeps it (heartbeat, retention)
   internal/clusters/      known clusters (environment, in-cluster, added in the UI), clients for each
   internal/collector/     one collector per cluster: watches every kind into an in-memory cache,
                           which pages read through a Source; falls back to polling or direct reads
@@ -135,8 +140,16 @@ backend/                  Go server
                           detect_network.go, detect_infra.go, detect_config.go), the vocabulary of
                           signal types, the engine that keeps each cluster's signals and health,
                           and logs/, which matches a few lines of failing containers' logs
+  internal/changes/       the Change log: normalize.go (the noise rules), diff.go, actor.go (field
+                          managers), source.go (Helm, Argo CD, Flux), risk.go (tags), summary.go;
+                          ledger.go records every change from the bus, reconcile.go catches up after
+                          a gap, effective.go records what containers start with, lkg.go works out
+                          the last known good, sidebyside.go lines two versions up
   internal/metrics/       live usage from metrics-server and the in-memory history; volumes.go reads
                           volume usage from the kubelets
+  internal/store/         the history store's interface and models, the batched writer and
+                          retention; sqlite/ is the embedded backend with its migrations, and
+                          storetest/ the conformance suite every backend runs
   internal/server/        HTTP routes, middleware, static file serving
 frontend/                 React app (Vite, plain JavaScript)
   src/api.js              fetch helper and the useApi hook
@@ -299,6 +312,28 @@ longer raised stays in the vocabulary, `Reserved`.
 2. A detector that raises it (see above), and its row in the vocabulary table in
    [`docs/design/issues.md`](docs/design/issues.md).
 3. If the overview counts it, its type in `attentionTypes` in `internal/resources/overview.go`.
+
+### Adding a noise rule, a field manager or a risk tag
+
+The Change log's tables are data, in `internal/changes/`: adding to one is adding an entry, and a
+test.
+
+- **A noise rule** (a field that changes without anyone setting it, such as a counter a controller
+  keeps): an entry in `noise` in `normalize.go`, with the kind it applies to (or every kind), the
+  field's path from the top of the object, and why. Check it against the noise test on the
+  scenario cluster: `test/scenarios/changes.sh` and `docs/design/change-log.md`, phase notes C3.
+- **A field manager:** a row in `managers` in `actor.go`, with its class: `person`, `automation`,
+  `controller`. Exact names go before patterns (`kubectl-*`, `*-controller`); the first that
+  matches wins. A manager no row knows is shown by name, as `unknown`.
+- **A risk tag:** tags are an API (diagnosis scores suspects by them), so they're added, never
+  renamed. Add the constant and its place in `Tags`, then rules in `tagRules` (`risk.go`): a kind
+  filter and a path pattern, where `[]` is any list element, `*` any one step and `**` any number.
+  Add it to `TAGS` in `frontend/src/pages/changesRequest.js` too, for the Changes page's filter,
+  and to the list in `docs/design/change-log.md` ("Risk tags").
+
+New recorded cases for the diff, actors and tags come from a kind cluster:
+`internal/changes/testdata/record.sh` makes each change the way its tool makes it and saves the
+object before and after.
 
 ### Adding commands
 
