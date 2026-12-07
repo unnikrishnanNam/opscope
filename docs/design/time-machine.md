@@ -1,0 +1,508 @@
+# Opscope: Time machine
+
+Since v1.7, Opscope remembers what changed. It can show one object's history, compare two of its
+versions, and say what a workload looked like when it last worked. It can't show the **cluster** as
+it was. When a namespace breaks at 14:02, the first question is "what did it look like at 14:00,
+and what's different now?". Answering it today means opening every object's History tab one at a
+time and assembling the picture in your head.
+
+This record adds the **time machine**. It rebuilds the objects of a namespace as they were at any
+moment that history covers, and draws the Topology page from them. On top of that it adds:
+
+- **a scrubber**: a time bar on the Topology page with the changes marked by who made them, a
+  health strip that turns red when things break, and the gaps where Opscope wasn't watching
+- **comparing two moments**: what was added, removed or changed between them, on the map and as
+  a list
+- **bookmarks** for moments worth coming back to ("before the 14:00 deploy")
+- **a post-mortem export** of a time window: the state at its start, the changes in it and the
+  health timeline, in one file
+
+The rebuild is an engine method, not UI code. `StateAt`, the graph at a time and the comparison of
+two graphs are what diagnosis calls in v1.10.
+
+This is the **State store, part 2** in the engine release plan. It needs no new permission in any
+cluster and no new dependency. It adds no new database, because the versions the change log already
+keeps are most of what a time machine needs (see [Decisions](#decisions)). Opscope stays read-only,
+one image and one process.
+
+This is v1.8.0 in the engine release plan. Phases are numbered **M0–M7** so they don't mix with the
+build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens on the
+`docs/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed before
+it is committed, and the next phase starts only after that.
+
+**Status (2026-12-07):** M0 done: the record is reviewed and its open questions answered. M1 is
+next.
+
+**Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
+
+---
+
+## Decisions
+
+### Scope: the time machine, without Postgres
+
+- **This release is the time machine only. The storage design's Postgres work is a release of its
+  own, after this one.** The storage design puts the Postgres backend, time partitions, advisory-lock
+  leader election, multiple replicas and the Helm chart in v1.8, next to the engine plan's
+  keyframes, `StateAt`, scrubber, comparison, bookmarks and export. Together that is two releases'
+  work, and the two halves don't need each other:
+  - The time machine runs on the `Store` interface. It works the same on SQLite and, later, on
+    Postgres. Whatever it adds to the interface goes into the conformance suite, so the Postgres
+    backend inherits it.
+  - Postgres serves teams that want high availability or a database outside the pod. The time
+    machine serves everyone who already has v1.7's history.
+  - The engine plan names scope as its biggest risk: "ship each release small". One release with
+    both halves would be the largest so far.
+
+  So the Postgres work becomes its own design record and release, v1.9 ("External store"), and the
+  rest of the engine plan moves along by one: the network path tracer becomes v1.10, diagnosis
+  v1.11, fix guidance v1.12, AI assist v1.13 and rule packs v1.14. (Answered in review,
+  2026-12-07.)
+- **In this release, the past is shown on the Topology page.** Lists and detail pages stay "now".
+  The History tab already shows one object's past, and it gains a link to the map at that version.
+  Lists at a time can follow once people ask for them; the engine methods would already be there.
+
+### What "the cluster at T" is
+
+- **The objects that existed at T, each as its newest version seen at or before T.** These are
+  v1.7's versions: the normalized object (metadata and spec, or a ConfigMap's or Secret's per-key
+  hashes), without `status`. An object existed at T when its first version was seen at or before T
+  and it hadn't been deleted by then.
+- **Health at T comes from the health history, not from status.** The newest transition at or
+  before T gives each object's health, and the signal occurrences open at T give the reasons. This
+  is the same health the live map shows, read from the store instead of the Signal engine. A map
+  card's `status` text ("CrashLoopBackOff") is read from `status`, which history doesn't keep, so at
+  T the card shows its health and not that text.
+- **What history doesn't keep isn't drawn, and the answer says so.**
+
+  | Not at T | Why | What the map shows instead |
+  | -------- | --- | -------------------------- |
+  | EndpointSlices, so `endpoints` edges | v1.7 doesn't record them: they change with every pod start | `selects` edges from the Service's selector, which is recorded. `partial` gets `endpointslices` with the code `not_recorded` |
+  | Events | observations, not changes | the health and signals at T |
+  | Status text on cards | `status` isn't recorded | the health at T |
+  | Secrets without the optional Secret role | not in the cache, so never recorded | the same `unknown` nodes the live map shows |
+  | Usage | metrics are kept for 15 minutes, in memory | nothing |
+
+- **During a gap the answer is uncertain, and it says so.** A change that happened while Opscope
+  wasn't watching is recorded "between" the gap's start and end, with the time Opscope noticed it.
+  So at a T inside a gap, an object shows its version from before the gap. The answer then carries
+  the gap (`uncertain: {from, to, reason}`), and the scrubber draws it hatched.
+- **Before history began, there is nothing to show.** A T before the cluster's `historySince`, or
+  before what retention still keeps (see [How far back](#how-far-back)), is refused with the time
+  history starts, not answered with an empty map.
+
+### State at a time without snapshot copies
+
+- **The plan's keyframes are, in effect, already stored.** The engine plan describes a full snapshot
+  of the cache every N minutes, with deltas from the change ledger. v1.7 went further than the plan
+  asked: every change stores the whole normalized object after it, compressed, as a new version.
+  The versions table is therefore a per-object keyframe at every change. "The state at T" is one
+  query: for every object in the namespace, the newest version at or before T. Nothing has to be
+  replayed.
+- **So there are no snapshot copies.** A full copy of a cluster's objects every 15 minutes would
+  store the same bytes again and again. At v1.7's measured 860 bytes a pod version, 1,000 objects
+  every 15 minutes is about 80 MB a day of copies of things that mostly didn't change. That is more
+  than all of v1.7's history for that cluster.
+- **Keyframes as lists of versions, if measurements show they're needed.** The query reads one index
+  entry per object. If M1 measures it too slow on 10,000 objects, the fallback is a keyframe that
+  holds no objects: every hour, a list of `(uid, version)` for every object that exists, about 40
+  bytes an object. `StateAt` would then read the keyframe before T and the versions seen between it
+  and T. M1 decides with numbers. (Answered in review, 2026-12-07.)
+- **The rebuilt objects go through the same graph builders as live ones.** `StateAt` decodes each
+  version into its typed object (`*corev1.Pod`, …) from the resource name, and `graph.Build` makes
+  the graph from them. Nothing in `internal/graph` learns about time. The engine plan expected this:
+  "no new graph code is needed, because the engines already take `at`".
+
+### How far back
+
+- **Retention changes so that every moment in the window rebuilds completely.** Today an object's
+  older versions are deleted once they are older than the retention age, and the newest is kept as
+  long as the object exists. That leaves holes. Take a Deployment unchanged for 20 days, then
+  changed yesterday. Its version from 20 days ago is deleted, so at any T between 14 days ago and
+  yesterday, it seems not to exist.
+  The new rule: **a version is deleted once the version that replaced it is older than the window.**
+  In other words, it goes only once it wasn't current at any moment the window covers. This keeps
+  at most one extra version for each object that changed in the window. M1 measures the cost on
+  v1.7's churn scenario.
+- **The window is per class, as retention is.** Objects that aren't pods are kept 14 days. Pods are
+  kept 3 days, because they churn: v1.7 measured about 11 MB a day per 1,000 pods replaced. For a T
+  older than the pods' window, the map shows workloads **without pods**. `partial` gets `pods` with
+  the code `not_kept` ("pods are kept for 3 days"). Without it, the map would mislead, because only
+  the pods that happen to still be running would be drawn. Pods stay at 3 days: 7 would cost about
+  2.3 times their storage (around 75 MB for 1,000 pods replaced a day), and `OPSCOPE_HISTORY_DAYS`
+  already lets people keep everything longer. (Answered in review, 2026-12-07.)
+- **The store says how far back each class is complete.** Retention by size can delete rows newer
+  than the age limit when the volume fills. Retention records, per cluster and class, the oldest
+  moment that is still complete (`completeSince`). `StateAt` and the scrubber use that, not the
+  configured age.
+
+### Engines take `at`
+
+- **Contract 2 at the engine boundary, not on every method.** The graph's query methods
+  (`Neighbors`, `Upstream`, `Downstream`, `Path`, `Subgraph`) work on a `*Graph`, and a graph
+  belongs to a moment. The engine gains `GraphAt(ctx, cluster, namespace, at)`. When `at` is zero
+  it returns the live graph, as today. Otherwise it returns a graph built from `StateAt`. Every
+  query then runs on whichever graph it's given. The graph package doesn't change.
+- **Signals: `HealthAt` and `OpenAt`.** These are the health of an object at T, and the occurrences
+  open at T in a namespace. Both are read from the store, and the graph at T is filled from them.
+  The Signal engine's live view stays as it is.
+- **`StateAt`, `GraphAt` and `graph.Compare` are engine methods.** They live in Go, are tested in
+  Go, and are what diagnosis (now v1.11) calls. The UI only calls
+  the API.
+
+### Comparing two moments
+
+- **A graph diff by ID.** Node IDs are UIDs and edge IDs are hashes of their content (contract 3),
+  so comparing two graphs is set arithmetic:
+  - **added:** only in B
+  - **removed:** only in A
+  - **changed:** in both, with a different version, health or edges
+  - **same:** everything else
+
+  `graph.Compare(a, b Snapshot)` is a pure function with its own tests.
+- **The changes that explain the difference come with it.** A comparison lists the ledger's
+  changes in the namespace between A and B, grouped by rollout as the Changes page does. A changed
+  node links to its diff between the two versions.
+
+### Deterministic and checked against the live map
+
+- **The same question gets the same answer.** `StateAt(cluster, namespace, T)` gives the same
+  objects on every run while retention keeps them, and so the same graph, the same IDs and the same
+  comparison. A test rebuilds a moment twice, and again after a restart, and compares snapshot
+  hashes.
+- **The map at "now", rebuilt from history, must match the live map.** The only allowed differences
+  are what history doesn't keep (`endpoints` edges and status text). This is the strongest check
+  that the ledger misses nothing. It runs in Go tests against the scenarios and, in M2, against the
+  scenario cluster. Any other difference is a ledger bug, fixed in this release.
+
+### Memory and speed
+
+- **Rebuilds are per namespace.** The Topology page already works one namespace at a time (or one
+  object and its neighbours). A rebuild reads the namespace's objects plus the cluster-wide kinds
+  the map draws: nodes, PersistentVolumes, StorageClasses and GatewayClasses. A reference into
+  another namespace, such as an HTTPRoute to a Gateway elsewhere, is read as a single object at T.
+  A whole cluster is never rebuilt at once.
+- **Rebuilt states are cached, within a budget.** Typed objects cost about what the cache does: 11
+  to 15 MiB per 1,000 pods. Rebuilt graphs are kept in a small cache per cluster, keyed by
+  `(namespace, T)`, least recently used first out. The proposed cap is 32 MiB for all clusters
+  together, which M1 sets from measurements. A cached state is never changed, so readers share it
+  without locks.
+- **Scrubbing doesn't rebuild on every pixel.** The scrubber snaps to moments where something
+  changed: a change, a health transition, a gap's edge. Between two such moments the state is the
+  same, so a drag over a quiet stretch reuses one rebuild. The cache key is the newest change at or
+  before T, not T itself.
+- **Targets, which M1 confirms or adjusts with measurements:**
+
+  | Target | Proposed |
+  | ------ | -------- |
+  | Rebuild a namespace of 1,000 objects, uncached | ≤ 300 ms on the scenario cluster's node |
+  | A moment that's cached | ≤ 50 ms |
+  | Dragging across 24 hours of a busy namespace | every moment drawn within 500 ms of letting go |
+  | Opscope's memory with the time machine in use | inside the manifest's 256 MiB limit, measured |
+
+  Together these are the engine plan's "done when" for scrubbing, with the targets it asked this
+  record to set.
+
+### Pages
+
+- **The scrubber is on the Topology page,** under the header, whenever there is a history store.
+  - It shows a range (1 hour, 6 hours, 24 hours, 7 days, everything kept), a strip of change
+    markers coloured by actor class as on the Changes chart, a **health strip** (red while anything
+    in the namespace is failing, amber while something is degraded) and the gaps hatched.
+  - The handle rests at **Now**. Moving it shows the namespace as it was. The URL carries
+    `?at=`, so a link opens the same moment.
+  - While the map shows the past, live updates pause and a bar says so: "Showing shop as it was at
+    14:02:10, 3 hours ago · Back to now".
+- **Keyboard and screen readers.** The handle is a slider (`role="slider"`):
+  - `←` and `→` go to the previous and next change, and `Shift` with them moves one bucket.
+  - `Home` goes to the oldest moment kept, and `End` goes back to now.
+  - Its `aria-valuetext` says the time and what happened there ("14:02, image changed on web by
+    kubectl; 2 failing").
+  - Palette: "Topology at…", "Back to now", "Compare with now".
+- **Motion.** The map's layout already keeps cards that are still there in place. Across moments,
+  cards that exist at both stay put, new ones find a place and removed ones fade. With
+  `prefers-reduced-motion`, nothing animates.
+- **Compare.** "Compare" adds a second handle, so there are two moments, A and B. The map draws
+  the union of both moments:
+  - added cards outlined green
+  - removed cards dashed and dimmed
+  - changed cards marked amber, with "what changed" in the panel
+
+  A list beside the map says the same in words ("4 added, 1 removed, 3 changed") with the changes
+  in between, so nothing is shown only by colour.
+- **Ways in:**
+  - a version row in the History tab: "Show on the map at this version"
+  - a Changes row: "Compare before and after", which opens the map with A just before the change
+    and B just after
+  - an issue: "Map when this opened"
+  - a bookmark: from the palette and from the scrubber
+- **Built in `/kit` first,** as every page is: the scrubber with its strips, gaps and handles, in
+  both themes, at 375 px and wide.
+
+### Bookmarks
+
+- **A bookmark is a name for a moment, in a cluster, optionally in a namespace:** "before the 14:00
+  deploy". They appear as flags on the scrubber and in the palette ("Go to bookmark…").
+- **Kept in the store, shared by everyone who can open Opscope.** A post-mortem is a team's work,
+  and a bookmark in one person's browser doesn't help the rest. This is Opscope's first write that
+  isn't adding a cluster: it writes to Opscope's own store, never to a cluster. Opscope has no
+  login, so anyone who can open it can add or remove a bookmark. The docs say so next to "history
+  without login". Keeping them per browser, in local storage, was considered and left out.
+  (Answered in review, 2026-12-07.)
+- **Bookmarks are kept until removed,** and a bookmark older than the window says its moment is no
+  longer kept.
+
+### Post-mortem export
+
+- **One JSON file for a time window in a namespace:**
+  - the state at the window's start: objects as history keeps them
+  - the changes in the window, with their diffs, actors and tags
+  - the health transitions and signal occurrences
+  - the gaps
+
+  It's downloaded from the scrubber ("Export this window"), named
+  `opscope-<cluster>-<namespace>-<from>-<to>.json`.
+- **Versioned and safe.** It has a `schema: "opscope.postmortem/v1"` field. It contains what history
+  keeps and nothing more: Secret metadata and key names only (with the Secret role, per key only
+  "changed" or "unchanged"), ConfigMap key names, no values and no log lines. v1.7's test that no
+  Secret or ConfigMap value reaches `/data`, an answer or the log is extended to the export.
+- **JSON only in this release.** A readable summary for a ticket is the "copy summary" in fix
+  guidance (v1.12, after the move in open question 1). (Answered in review, 2026-12-07.)
+
+### Security
+
+- **Nothing new is read from clusters, and no new permission is needed.** Everything shown comes
+  from history Opscope already keeps.
+- **History without login, extended.** The export gathers a window of history in one file, and
+  bookmarks can be written by anyone who can open Opscope. `docs/deployment.md` says both in
+  [Giving people access](../deployment.md#giving-people-access).
+
+## Design
+
+### Packages
+
+```
+backend/internal/store/              ObjectsAt, CompleteSince, bookmarks; the retention rule
+backend/internal/store/sqlite/       migration 003: the index ObjectsAt reads, bookmarks
+backend/internal/store/storetest/    the conformance suite gains all of the above
+backend/internal/state/              StateAt: decode versions into typed objects; the rebuild cache
+backend/internal/graph/              Compare(a, b Snapshot); Engine.GraphAt
+backend/internal/signals/            HealthAt, OpenAt (read from the store through the ledger's reader)
+backend/internal/server/             at= on graph endpoints; compare; bookmarks; export
+frontend/src/components/             Scrubber, HealthStrip
+frontend/src/pages/                  Topology.jsx: the scrubber, the past, compare
+```
+
+`state` imports `store`, `resources` (to map a resource name to its Go type) and `graph` (for
+`graph.Object`). `graph` doesn't import `state`. The engine is given a function that rebuilds a
+namespace's objects at T (`SetPast`), the same way it's given health today (`SetHealth`), and
+`main` wires the two together. The builders and `Graph` don't change. The collector and the ledger
+don't change either, apart from the retention rule, which lives in the store.
+
+### Model
+
+```go
+// state
+type At struct {
+	Cluster   string
+	Namespace string    // "" with Objects set: those objects only
+	Objects   []Ref     // single objects outside the namespace, read at the same T
+	T         time.Time // zero means now
+}
+
+type State struct {
+	At        time.Time        // the T asked for
+	Key       string           // the newest change at or before T: the cache key
+	Objects   []graph.Object   // typed, from versions; Seen is the version's time
+	Partial   []graph.PartialKind // not_recorded, not_kept, and the live reasons
+	Uncertain *store.Gap       // T is inside this gap
+	Since     map[string]time.Time // completeSince per class
+}
+
+func (s *States) StateAt(ctx context.Context, at At) (*State, error) // ErrBeforeHistory
+
+// graph
+func (e *Engine) GraphAt(ctx context.Context, cluster, namespace string, at time.Time) (*Graph, Info, error)
+
+type Comparison struct {
+	Nodes   map[string]string // node ID → added, removed, changed, same
+	Edges   map[string]string // edge ID → added, removed, same
+	Changed map[string][]string // node ID → what differs: version, health, edges
+}
+func Compare(a, b Snapshot) Comparison
+
+// signals
+func (e *Engine) HealthAt(ctx context.Context, cluster, uid string, at time.Time) *Health
+func (e *Engine) OpenAt(ctx context.Context, cluster, namespace string, at time.Time) []Occurrence
+
+// store
+ObjectsAt(ctx context.Context, cluster, namespace string, at time.Time, fn func(Version) error) error
+CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error)
+Bookmarks(ctx context.Context, cluster string) ([]Bookmark, error)
+SetBookmark(ctx context.Context, b Bookmark) error
+DeleteBookmark(ctx context.Context, cluster, id string) error
+```
+
+The exact shapes are settled in M1 and M2 with their tests. Evidence (contract 4) is unchanged. A
+node at T carries the resourceVersion and seen time of the version it was built from, and its edges'
+evidence points at that version's fields.
+
+### Schema (migration 003)
+
+| Change | What |
+| ------ | ---- |
+| index `versions_at` on `versions (cluster, namespace, uid, version)` covering `seen, deleted` | `ObjectsAt` without touching the objects it doesn't return. M1 checks the query plan and may adjust it |
+| table `complete` | `(cluster, class)` → the oldest moment retention left complete |
+| table `bookmarks` | `(cluster, id)` → namespace, name, at, created |
+
+Retention's `olderVersion` rule becomes "a newer version exists and was seen before the cutoff".
+That is a query change, not a schema change.
+
+### API
+
+| Endpoint | Returns |
+| -------- | ------- |
+| `GET /api/clusters/{id}/graph/…?at=` | every graph endpoint takes `at` (RFC 3339, or `now`); the answer's `built` is `history`, with `at`, `uncertain` and `historySince` |
+| `GET /api/clusters/{id}/graph/compare?namespace=&from=&to=` | the union graph with each node and edge marked `added`, `removed`, `changed` or `same`, and the changes between |
+| `GET /api/clusters/{id}/changes/timeline?…&health=1` | each bucket gains `failing` and `degraded`: the most objects in that state at once in the bucket |
+| `GET /api/clusters/{id}/bookmarks` | the cluster's bookmarks |
+| `POST /api/clusters/{id}/bookmarks` | add one: `{name, namespace, at}` |
+| `DELETE /api/clusters/{id}/bookmarks/{bookmark}` | remove one |
+| `GET /api/clusters/{id}/export?namespace=&from=&to=` | the post-mortem file, as a download |
+
+An `at` before history, or older than what's kept, is a `409` with `historySince` and
+`completeSince`, so the page can say from when. Without a store, `at` is a `409` saying history is
+off. All of it goes into `docs/api.md`.
+
+## Phase M0: Plan
+
+Goal: this record is reviewed before the work starts.
+
+- [x] Record written on `docs/time-machine`
+- [x] Reviewed, open questions answered and moved into Decisions
+
+## Phase M1: State at a time in the store
+
+Goal: the store can answer "every object in this namespace at T", completely, for every T it
+claims to cover, and the numbers say whether that's fast enough.
+
+- [ ] `ObjectsAt` and migration 003's index; `CompleteSince`
+- [ ] The retention rule: a version goes once it was replaced before the window. `complete` is
+      written by retention by age and by size
+- [ ] `storetest`: `ObjectsAt` at a version's exact time, between versions, after a deletion, during
+      a gap, before history; retention never leaves a hole inside `completeSince`
+- [ ] Measured on generated histories of 1,000 and 10,000 objects: `ObjectsAt` time, decode time,
+      memory of the typed objects. These numbers decide keyframes (open question 2), the targets
+      table and the cache cap
+- [ ] Measured: extra storage from the retention rule on v1.7's churn scenario
+
+## Phase M2: Engines take `at`
+
+Goal: the graph at any covered moment, with health, matching the live map at "now".
+
+- [ ] `internal/state`: `StateAt`, decoding versions into typed objects, `not_recorded` and
+      `not_kept`, `uncertain`, references into other namespaces; the rebuild cache with its cap
+- [ ] `graph.Engine.GraphAt`; `graph.Compare` with its tests
+- [ ] `signals`: `HealthAt`, `OpenAt`; nodes at T filled from them
+- [ ] Tests: the same moment twice and after a restart gives the same snapshot hash; the map at
+      "now" from history equals the live map except `endpoints` edges and status text, on every
+      scenario
+- [ ] The same check on the scenario cluster (a kind cluster of my own), after `changes.sh`; any
+      difference fixed in the ledger, one commit each
+- [ ] Measured: rebuild times and memory against the targets
+
+## Phase M3: API
+
+Goal: everything the pages need, documented.
+
+- [ ] `at=` on every graph endpoint; `built: "history"`, `uncertain`, the `409` before history
+- [ ] `/graph/compare`
+- [ ] `/changes/timeline?health=1`
+- [ ] `docs/api.md`
+
+## Phase M4: Scrubber
+
+Goal: the Topology page shows any covered moment, by mouse, keyboard and screen reader.
+
+- [ ] `/kit`: the scrubber, the health strip, change markers by actor, hatched gaps, the handle, in
+      both themes, at 375 px and wide
+- [ ] Topology: the scrubber under the header, `?at=` in the URL, live paused with the "Showing …"
+      bar, "Back to now"; snapping to moments where something changed
+- [ ] Cards that exist across moments stay put; reduced motion respected
+- [ ] The slider's keys and `aria-valuetext`; palette "Topology at…" and "Back to now"
+- [ ] The Topology page and its scrubber load as their own chunk, so the main bundle stops growing
+      (the build already warns at 500 kB)
+- [ ] Browser: light and dark, keyboard only, the accessibility tree, 375 px and wide, two
+      clusters connected, with the store off
+
+## Phase M5: Compare two moments
+
+Goal: what changed between two moments, on the map and in words.
+
+- [ ] Two handles; the union map with added, removed and changed cards; the list beside it with the
+      changes in between
+- [ ] "Compare with now"; "Compare before and after" on Changes rows; "Show on the map at this
+      version" in the History tab; "Map when this opened" on issues
+- [ ] Browser checks as in M4
+
+## Phase M6: Bookmarks and export
+
+Goal: moments can be named and a window taken away.
+
+- [ ] Bookmarks: the endpoints, flags on the scrubber, the palette's "Go to bookmark…"
+- [ ] The export: the endpoint, "Export this window", `opscope.postmortem/v1`
+- [ ] The no-values test covers the export
+- [ ] On the scenario cluster: every scenario's breaking moment is visible on the health strip, and
+      its export holds the breaking change
+
+## Phase M7: Release
+
+Goal: v1.8.0 is ready to tag.
+
+- [ ] `docs/deployment.md`: what the time machine shows and from what, how far back, the cache's
+      memory, bookmarks and export under "history without login"
+- [ ] README features and screenshots; `CONTRIBUTING.md` (what to do when a kind should appear at T)
+- [ ] Fixes from v1.7 and housekeeping: Dependabot's open actions update (#26), branches merged long
+      ago pruned
+- [ ] Bugs found on the way fixed, one commit each
+- [ ] Every check CI runs: `make test`, `go vet`, `gofmt`, the frontend build, `make docker-build`
+- [ ] Image tag in `deploy/kubernetes/opscope.yaml` and the manifest URLs set to v1.8.0
+- [ ] Status line, design record table, release notes drafted (the tag is pushed by the maintainer)
+
+## Not in this release
+
+- **The Postgres backend, time partitions, advisory-lock leader election, multiple replicas, the
+  Helm chart:** their own record and release, v1.9.
+- **Lists and detail pages at a time:** the Topology page and the History tab cover the past in this
+  release; the engine methods are there when a page wants them.
+- **A whole cluster at once at T:** rebuilds are per namespace, as the Topology page is.
+- **EndpointSlices, Events, status and usage at T:** not recorded (see
+  [What "the cluster at T" is](#what-the-cluster-at-t-is)). Recording EndpointSlices would make
+  pods' ready state at T exact; it can be weighed once diagnosis needs it.
+- **Root causes:** diagnosis. This release shows what was there and what changed, not why it broke.
+- **Summaries of history older than the window:** with time partitions, in the Postgres release.
+
+## Open questions
+
+1. ~~**Postgres in its own release.**~~ Answered: yes. The Postgres backend, leader election,
+   replicas and the Helm chart are v1.9, and the rest of the engine plan moves along by one.
+2. ~~**Keyframes.**~~ Answered: no snapshot copies; lists of versions every hour only if M1
+   measures the direct query too slow.
+3. ~~**How long pods are kept.**~~ Answered: 3 days, as now; the map says so beyond that.
+4. ~~**Bookmarks.**~~ Answered: shared, in the store.
+5. ~~**Export format.**~~ Answered: JSON only in this release.
+
+## Phase notes
+
+### M0: Plan (2026-12-07)
+
+- Written after a check of `main` at `2f329e7` (v1.7.0): CI green, no open issues, the store,
+  ledger, graph and signals read for what the time machine can reuse.
+- The main finding: v1.7's versions table already holds a whole object per change, so the engine
+  plan's snapshot keyframes would mostly copy what is stored. `StateAt` reads versions directly.
+- Two things found in the code that the plan didn't expect: retention deletes a version that was
+  still current inside the window (fixed by the new rule in M1), and EndpointSlices and `status`
+  aren't recorded (shown as `not_recorded` at T).
+- A first draft had `state` and the graph engine importing each other; the engine is now given a
+  rebuild function (`SetPast`), as it is given health.
+- All five open questions answered as proposed in review.
