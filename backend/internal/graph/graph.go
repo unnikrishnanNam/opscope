@@ -28,6 +28,9 @@ type Object struct {
 	Resource string // URL name, e.g. "pods"
 	Object   runtime.Object
 	Seen     time.Time
+	// Recorded is set for an object read back from history: history
+	// doesn't keep status, so its node has no status text.
+	Recorded bool
 }
 
 // Graph is one cluster's graph. It's built by adding objects one at a time
@@ -54,6 +57,10 @@ type Graph struct {
 	// healthOf fills a present node's Health as it's read; nil leaves it
 	// empty. The engine sets it (SetHealth).
 	healthOf func(resource, uid string) *Health
+
+	// at is the moment a graph rebuilt from history is of; zero for a
+	// live graph. Its queries may name that moment.
+	at time.Time
 }
 
 // entry is a present object and what it contributes to the graph.
@@ -163,7 +170,10 @@ func (g *Graph) Upsert(o Object) {
 	// built from the cluster).
 	e.name, e.labels, e.rv, e.seen = m.GetName(), m.GetLabels(), m.GetResourceVersion(), o.Seen
 	g.nodes[id].ResourceVersion = e.rv
-	g.nodes[id].Status = resources.StatusOf(o.Resource, o.Object)
+	g.nodes[id].Status = ""
+	if !o.Recorded {
+		g.nodes[id].Status = resources.StatusOf(o.Resource, o.Object)
+	}
 	e.refs = refsOf(o.Resource, o.Object)
 	g.resolve(e)
 

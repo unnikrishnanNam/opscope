@@ -522,6 +522,31 @@ func occurrences(t *testing.T, s store.Store) {
 	if len(since) != 1 || !since[0].Resolved.IsZero() {
 		t.Errorf("resolved since 90m or open: %+v", since)
 	}
+	// Open at a moment: the first occurrence ran from 0 to 1h, the second
+	// from 2h on.
+	for _, tc := range []struct {
+		at   time.Time
+		want []time.Time // when the ones open then opened
+	}{
+		{at(-time.Minute), nil},
+		{at(0), []time.Time{at(0)}},
+		{at(30 * time.Minute), []time.Time{at(0)}},
+		{at(time.Hour), nil}, // resolved at that moment
+		{at(90 * time.Minute), nil},
+		{at(3 * time.Hour), []time.Time{at(2 * time.Hour)}},
+	} {
+		got, err := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", OpenAt: tc.at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened []time.Time
+		for _, o := range got {
+			opened = append(opened, o.Opened)
+		}
+		if !reflect.DeepEqual(opened, tc.want) {
+			t.Errorf("open at %v: %v, want %v", tc.at, opened, tc.want)
+		}
+	}
 	byUID, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", UID: "p1", Limit: 1})
 	if len(byUID) != 1 {
 		t.Errorf("by UID, limit 1: %+v", byUID)

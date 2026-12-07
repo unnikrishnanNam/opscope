@@ -49,9 +49,13 @@ const onRequestFor = 10 * time.Second
 const subscriptionBuffer = 1 << 16
 
 // Info says how the graph a query read was made, and what it couldn't see.
+// A graph of the past (Built: history) also says its moment, and the gap
+// it falls in, if any.
 type Info struct {
-	Built   string        `json:"built"`
-	Partial []PartialKind `json:"partial"`
+	Built     string        `json:"built"`
+	Partial   []PartialKind `json:"partial"`
+	At        time.Time     `json:"at,omitzero"`
+	Uncertain *Uncertain    `json:"uncertain,omitempty"`
 }
 
 // PartialKind is a kind the graph couldn't read. References to its objects
@@ -95,6 +99,9 @@ type Engine struct {
 	requested map[string]*requestedGraph // by cluster and namespace
 
 	health atomic.Pointer[HealthFunc] // fills nodes' Health; see SetHealth
+
+	past      atomic.Pointer[Past] // where graphs of the past come from; see SetPast
+	pastCache pastGraphs
 }
 
 type liveGraph struct {
@@ -237,6 +244,7 @@ func (e *Engine) live(cluster string) *liveGraph {
 // starts for it, the graph is read from that one's cache when it's next
 // needed.
 func (e *Engine) drop(cluster string) {
+	e.dropPast(cluster)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.clusters, cluster)

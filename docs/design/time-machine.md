@@ -17,8 +17,8 @@ moment that history covers, and draws the Topology page from them. On top of tha
 - **a post-mortem export** of a time window: the state at its start, the changes in it and the
   health timeline, in one file
 
-The rebuild is an engine method, not UI code. `StateAt`, the graph at a time and the comparison of
-two graphs are what diagnosis calls in v1.10.
+The rebuild is an engine method, not UI code. The state at a time, the graph at a time and the
+comparison of two graphs are what diagnosis calls in v1.11.
 
 This is the **State store, part 2** in the engine release plan. It needs no new permission in any
 cluster and no new dependency. It adds no new database, because the versions the change log already
@@ -30,8 +30,8 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-07):** M1 done: the store answers "every object at T", and retention keeps the
-window whole. M2 is next.
+**Status (2026-12-07):** M2 done: the graph engine draws any covered moment from history, with
+health, and matches the live map on a real cluster. M3 is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -106,12 +106,12 @@ window whole. M2 is next.
 - **Keyframes as lists of versions, if measurements show they're needed.** The query reads one index
   entry per object. If M1 measures it too slow on 10,000 objects, the fallback is a keyframe that
   holds no objects: every hour, a list of `(uid, version)` for every object that exists, about 40
-  bytes an object. `StateAt` would then read the keyframe before T and the versions seen between it
+  bytes an object. A rebuild would then read the keyframe before T and the versions seen between it
   and T. M1 decides with numbers. (Answered in review, 2026-12-07.) **M1 measured it: not needed.**
   A namespace of about 750 objects at T reads in 15 ms and decodes in 12 ms, the same in a history
   of 1,000 or 10,000 objects, because the query reads only the namespace's part of the index (see
   the phase notes).
-- **The rebuilt objects go through the same graph builders as live ones.** `StateAt` decodes each
+- **The rebuilt objects go through the same graph builders as live ones.** The rebuild decodes each
   version into its typed object (`*corev1.Pod`, …) from the resource name, and `graph.Build` makes
   the graph from them. Nothing in `internal/graph` learns about time. The engine plan expected this:
   "no new graph code is needed, because the engines already take `at`".
@@ -140,7 +140,7 @@ window whole. M2 is next.
   already lets people keep everything longer. (Answered in review, 2026-12-07.)
 - **The store says how far back each class is complete.** Retention by size can delete rows newer
   than the age limit when the volume fills. Retention records, per cluster and class, the oldest
-  moment that is still complete (`completeSince`). `StateAt` and the scrubber use that, not the
+  moment that is still complete (`completeSince`). Rebuilds and the scrubber use that, not the
   configured age.
 - **A database from v1.7 says where the old rule cut.** The old rule always deleted an object's
   oldest versions first, so an object whose oldest remaining version isn't version 1 lost some, and
@@ -152,15 +152,18 @@ window whole. M2 is next.
 
 - **Contract 2 at the engine boundary, not on every method.** The graph's query methods
   (`Neighbors`, `Upstream`, `Downstream`, `Path`, `Subgraph`) work on a `*Graph`, and a graph
-  belongs to a moment. The engine gains `GraphAt(ctx, cluster, namespace, at)`. When `at` is zero
-  it returns the live graph, as today. Otherwise it returns a graph built from `StateAt`. Every
-  query then runs on whichever graph it's given. The graph package doesn't change.
-- **Signals: `HealthAt` and `OpenAt`.** These are the health of an object at T, and the occurrences
-  open at T in a namespace. Both are read from the store, and the graph at T is filled from them.
-  The Signal engine's live view stays as it is.
-- **`StateAt`, `GraphAt` and `graph.Compare` are engine methods.** They live in Go, are tested in
-  Go, and are what diagnosis (now v1.11) calls. The UI only calls
-  the API.
+  belongs to a moment. The engine gains `ReadAt(ctx, cluster, namespace, at, fn)`, shaped like its
+  `Read` for now (it was `GraphAt` in the plan; see the M2 notes). Every query then runs on
+  whichever graph it's given. `Query.At` is accepted when it names the graph's own moment, so the
+  queries' contract-2 field finally means something. The builders don't change; a graph `Object`
+  gains `Recorded`, so a node rebuilt from history has no status text.
+- **Signals: `HealthAt` and `OpenAt`.** These are the health of every object at T, as a lookup, and
+  the signals open at T in a namespace. Both read the store through the ledger's `History`, which
+  gains the two methods. Health at T follows the live rule: an object with no transition by then is
+  healthy if a detector reads its kind, and a kind no detector reads has no health. The Signal
+  engine's live view stays as it is.
+- **`ReadAt` and `graph.Compare` are engine methods.** They live in Go, are tested in Go, and are
+  what diagnosis (now v1.11) calls. The UI only calls the API.
 
 ### Comparing two moments
 
@@ -171,50 +174,60 @@ window whole. M2 is next.
   - **changed:** in both, with a different version, health or edges
   - **same:** everything else
 
-  `graph.Compare(a, b Snapshot)` is a pure function with its own tests.
+  `graph.Compare(a, b Snapshot)` is a pure function with its own tests, and `graph.Union(a, b)` is
+  what the map draws.
+- **Both moments come from history, "now" included** (found in M2). History keeps a version per
+  recorded change, not per status write, so a node at T has the resourceVersion of its last real
+  change. The live graph's resourceVersions move with every status update. Comparing a moment with
+  the live graph would mark nearly every pod "changed" for status writes alone. "Compare with now"
+  builds now from history too, a few seconds back.
 - **The changes that explain the difference come with it.** A comparison lists the ledger's
   changes in the namespace between A and B, grouped by rollout as the Changes page does. A changed
   node links to its diff between the two versions.
 
 ### Deterministic and checked against the live map
 
-- **The same question gets the same answer.** `StateAt(cluster, namespace, T)` gives the same
+- **The same question gets the same answer.** A rebuild of a namespace at T gives the same
   objects on every run while retention keeps them, and so the same graph, the same IDs and the same
   comparison. A test rebuilds a moment twice, and again after a restart, and compares snapshot
   hashes.
 - **The map at "now", rebuilt from history, must match the live map.** The only allowed differences
   are what history doesn't keep (`endpoints` edges and status text). This is the strongest check
   that the ledger misses nothing. It runs in Go tests against the scenarios and, in M2, against the
-  scenario cluster. Any other difference is a ledger bug, fixed in this release.
+  scenario cluster. Any other difference is a ledger bug, fixed in this release. On the cluster, the
+  resourceVersions differ too, for the reason above; the check compares everything else.
 
 ### Memory and speed
 
-- **Rebuilds are per namespace.** The Topology page already works one namespace at a time (or one
-  object and its neighbours). A rebuild reads the namespace's objects plus the cluster-wide kinds
-  the map draws: nodes, PersistentVolumes, StorageClasses and GatewayClasses. A reference into
-  another namespace, such as an HTTPRoute to a Gateway elsewhere, is read as a single object at T.
-  A whole cluster is never rebuilt at once.
-- **Rebuilt states are cached, within a budget.** Typed objects without `status` cost about 6 MiB
-  per 1,000 (measured in M1: 4.7 MiB for 759 pods and Deployments), a little under what the cache
-  holds. Rebuilt graphs are kept in a small cache per cluster, keyed by `(namespace, T)`, least
-  recently used first out. The cap is 32 MiB for all clusters together, enough for about five
-  namespaces of 1,000 objects; M2 measures the graph's share on top. A cached state is never
-  changed, so readers share it without locks.
+- **Rebuilds are per namespace, and stream.** The Topology page already works one namespace at a
+  time (or one object and its neighbours). A rebuild reads the namespace's objects plus the
+  cluster-wide kinds the map draws: nodes, PersistentVolumes, StorageClasses and GatewayClasses.
+  Gateways and HTTPRoutes are read from every namespace, because routes attach to Gateways across
+  namespaces, in both directions; there are few of them. Any other reference into another
+  namespace, such as a route's backend Service elsewhere, is read as a single object at T. Each
+  version is decoded and handed to the graph one at a time, so typed objects are never all held at
+  once, and the graph keeps only names, labels and edges. That makes a whole cluster affordable
+  too, when a query has no namespace (M2: 230 ms for 10,000 objects).
+- **Rebuilt graphs are cached, within a budget.** A graph of the past holds about 1.6 to 2.8 KiB a
+  node (measured in M2); the cache counts 3 KiB an object. Graphs are kept by `(cluster,
+  namespace, T)`, least recently used first out, with a cap of 32 MiB for all clusters together:
+  about ten namespaces of 1,000 objects, or one whole cluster of 10,000. A cached graph is never
+  changed, so readers share it without locks. A moment of the last 10 seconds isn't kept, since
+  the ledger may not have written it all yet.
 - **Scrubbing doesn't rebuild on every pixel.** The scrubber snaps to moments where something
-  changed: a change, a health transition, a gap's edge. Between two such moments the state is the
-  same, so a drag over a quiet stretch reuses one rebuild. The cache key is the newest change at or
-  before T, not T itself.
+  changed: a change, a health transition, a gap's edge. Those moments repeat as people drag back
+  and forth, so the cache is keyed by the moment itself (the plan's "newest change at or before T"
+  would need a query per drag to find the key).
 - **Targets, kept after M1's measurements:**
 
-  | Target | Proposed | M1 measured (the store's part) |
-  | ------ | -------- | ------------------------------ |
-  | Rebuild a namespace of 1,000 objects, uncached | ≤ 300 ms on the scenario cluster's node | 27–29 ms to read and decode; the graph comes in M2 |
-  | A moment that's cached | ≤ 50 ms | M2 |
+  | Target | Proposed | Measured |
+  | ------ | -------- | -------- |
+  | Rebuild a namespace of 1,000 objects, uncached | ≤ 300 ms on the scenario cluster's node | 21–40 ms through the engine (M2); 2–7 ms for the scenario cluster's namespaces |
+  | A moment that's cached | ≤ 50 ms | 1 ms for a namespace, 9 ms for 10,000 objects (M2) |
   | Dragging across 24 hours of a busy namespace | every moment drawn within 500 ms of letting go | M4 |
-  | Opscope's memory with the time machine in use | inside the manifest's 256 MiB limit, measured | 4.7 MiB per rebuilt namespace; M2 measures the server |
+  | Opscope's memory with the time machine in use | inside the manifest's 256 MiB limit, measured | the cache's 32 MiB cap, and a few MiB while a rebuild streams; M7 measures the server |
 
-  The targets stay as proposed, with room for slower nodes than the Mac these were measured on and
-  for the graph that M2 builds on top.
+  The targets stay as proposed, with room for slower nodes than the Mac these were measured on.
 
   Together these are the engine plan's "done when" for scrubbing, with the targets it asked this
   record to set.
@@ -298,70 +311,72 @@ window whole. M2 is next.
 ### Packages
 
 ```
-backend/internal/store/              ObjectsAt, CompleteSince, bookmarks; the retention rule
-backend/internal/store/sqlite/       migration 003: the index ObjectsAt reads, bookmarks
+backend/internal/store/              ObjectsAt, CompleteSince, OccurrenceQuery.OpenAt, bookmarks; retention
+backend/internal/store/sqlite/       migration 003 (M1); migration 004: bookmarks (M6)
 backend/internal/store/storetest/    the conformance suite gains all of the above
-backend/internal/state/              StateAt: decode versions into typed objects; the rebuild cache
-backend/internal/graph/              Compare(a, b Snapshot); Engine.GraphAt
-backend/internal/signals/            HealthAt, OpenAt (read from the store through the ledger's reader)
+backend/internal/state/              the engine's Past: moments, decoding versions into typed objects
+backend/internal/graph/              past.go: Engine.ReadAt and its cache; compare.go: Compare, Union
+backend/internal/signals/            HealthAt, OpenAt (read from the store through the ledger's History)
 backend/internal/server/             at= on graph endpoints; compare; bookmarks; export
 frontend/src/components/             Scrubber, HealthStrip
 frontend/src/pages/                  Topology.jsx: the scrubber, the past, compare
 ```
 
 `state` imports `store`, `resources` (to map a resource name to its Go type) and `graph` (for
-`graph.Object`). `graph` doesn't import `state`. The engine is given a function that rebuilds a
-namespace's objects at T (`SetPast`), the same way it's given health today (`SetHealth`), and
-`main` wires the two together. The builders and `Graph` don't change. The collector and the ledger
-don't change either, apart from the retention rule, which lives in the store.
+`graph.Object`). `graph` doesn't import `state`. The engine is given a `graph.Past` (`SetPast`),
+the same way it's given health today (`SetHealth`): `state.States` implements it, and `main`
+gives it health at a moment from the Signal engine. The builders don't change. The collector and
+the ledger don't change either, apart from the retention rule, which lives in the store, and two
+methods on the ledger's `History`.
 
 ### Model
 
 ```go
-// state
-type At struct {
-	Cluster   string
-	Namespace string    // "" with Objects set: those objects only
-	Objects   []Ref     // single objects outside the namespace, read at the same T
-	T         time.Time // zero means now
+// graph: what a graph of the past comes from, and the engine's side
+type Past interface {
+	Moment(ctx context.Context, cluster string, at time.Time) (Moment, error) // what history knows then
+	Objects(ctx context.Context, cluster string, q PastQuery, fn func(Object) error) error
+	Health(ctx context.Context, cluster string, at time.Time) (func(resource, uid string) *Health, error)
 }
-
-type State struct {
-	At        time.Time        // the T asked for
-	Key       string           // the newest change at or before T: the cache key
-	Objects   []graph.Object   // typed, from versions; Seen is the version's time
-	Partial   []graph.PartialKind // not_recorded, not_kept, and the live reasons
-	Uncertain *store.Gap       // T is inside this gap
-	Since     map[string]time.Time // completeSince per class
+type PastQuery struct{ Namespaces, Resources []string; At time.Time }
+type Moment struct {
+	Partial   []PartialKind // not_kept: pods older than their window
+	Uncertain *Uncertain    // the gap the moment falls in: {from, to, reason}
 }
-
-func (s *States) StateAt(ctx context.Context, at At) (*State, error) // ErrBeforeHistory
-
-// graph
-func (e *Engine) GraphAt(ctx context.Context, cluster, namespace string, at time.Time) (*Graph, Info, error)
+func (e *Engine) SetPast(p Past)
+func (e *Engine) ReadAt(ctx context.Context, cluster, namespace string, at time.Time, fn func(*Graph, Info) error) error
+// Info gains At and Uncertain; Built is "history"; PartialKind codes gain not_recorded and not_kept.
 
 type Comparison struct {
-	Nodes   map[string]string // node ID → added, removed, changed, same
-	Edges   map[string]string // edge ID → added, removed, same
-	Changed map[string][]string // node ID → what differs: version, health, edges
+	Nodes   map[string]string   // node ID → added, removed, changed, same
+	Edges   map[string]string   // edge ID → added, removed, same
+	Changed map[string][]string // node ID → what differs: version, presence, health, edges
 }
 func Compare(a, b Snapshot) Comparison
+func Union(a, b Snapshot) Snapshot
+
+// state: the Past
+func New(s store.Store) *States
+func (s *States) SetHealth(fn HealthFunc)
+func Decode(v store.Version) (runtime.Object, error)
+type BeforeHistoryError struct{ At, Since time.Time } // errors.Is(err, resources.ErrNoHistory)
+var ErrNotYet error
 
 // signals
-func (e *Engine) HealthAt(ctx context.Context, cluster, uid string, at time.Time) *Health
-func (e *Engine) OpenAt(ctx context.Context, cluster, namespace string, at time.Time) []Occurrence
+func (e *Engine) HealthAt(ctx context.Context, cluster string, at time.Time) (func(resource, uid string) *Health, error)
+func (e *Engine) OpenAt(ctx context.Context, cluster, namespace string, at time.Time) ([]Signal, error)
 
 // store
-ObjectsAt(ctx context.Context, cluster, namespace string, at time.Time, fn func(Version) error) error
+ObjectsAt(ctx context.Context, q ObjectsQuery, fn func(Version) error) error
 CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error)
-Bookmarks(ctx context.Context, cluster string) ([]Bookmark, error)
-SetBookmark(ctx context.Context, b Bookmark) error
-DeleteBookmark(ctx context.Context, cluster, id string) error
+OccurrenceQuery.OpenAt time.Time
+Bookmarks(ctx context.Context, cluster string) ([]Bookmark, error) // M6
+SetBookmark(ctx context.Context, b Bookmark) error                 // M6
+DeleteBookmark(ctx context.Context, cluster, id string) error      // M6
 ```
 
-The exact shapes are settled in M1 and M2 with their tests. Evidence (contract 4) is unchanged. A
-node at T carries the resourceVersion and seen time of the version it was built from, and its edges'
-evidence points at that version's fields.
+Evidence (contract 4) is unchanged. A node at T carries the resourceVersion and seen time of the
+version it was built from, and its edges' evidence points at that version's fields.
 
 ### Schema (migration 003)
 
@@ -420,16 +435,17 @@ claims to cover, and the numbers say whether that's fast enough.
 
 Goal: the graph at any covered moment, with health, matching the live map at "now".
 
-- [ ] `internal/state`: `StateAt`, decoding versions into typed objects, `not_recorded` and
-      `not_kept`, `uncertain`, references into other namespaces; the rebuild cache with its cap
-- [ ] `graph.Engine.GraphAt`; `graph.Compare` with its tests
-- [ ] `signals`: `HealthAt`, `OpenAt`; nodes at T filled from them
-- [ ] Tests: the same moment twice and after a restart gives the same snapshot hash; the map at
+- [~] `internal/state`: ~~`StateAt`~~ the engine's `Past`, decoding versions into typed objects,
+      `not_recorded` and `not_kept`, `uncertain`, references into other namespaces; ~~the rebuild
+      cache with its cap~~ the cache is the engine's, of graphs (see notes)
+- [~] `graph.Engine.ReadAt` (~~`GraphAt`~~); `graph.Compare` and `Union` with their tests
+- [x] `signals`: `HealthAt`, `OpenAt`; nodes at T filled from them
+- [x] Tests: the same moment twice and after a restart gives the same snapshot hash; the map at
       "now" from history equals the live map except `endpoints` edges and status text, on every
       scenario
-- [ ] The same check on the scenario cluster (a kind cluster of my own), after `changes.sh`; any
-      difference fixed in the ledger, one commit each
-- [ ] Measured: rebuild times and memory against the targets
+- [x] The same check on the scenario cluster (a kind cluster of my own), after `changes.sh`; any
+      difference fixed in the ledger, one commit each (none was needed)
+- [x] Measured: rebuild times and memory against the targets
 
 ## Phase M3: API
 
@@ -460,7 +476,7 @@ Goal: the Topology page shows any covered moment, by mouse, keyboard and screen 
 Goal: what changed between two moments, on the map and in words.
 
 - [ ] Two handles; the union map with added, removed and changed cards; the list beside it with the
-      changes in between
+      changes in between; both moments read from history, "now" too (see Comparing two moments)
 - [ ] "Compare with now"; "Compare before and after" on Changes rows; "Show on the map at this
       version" in the History tab; "Map when this opened" on issues
 - [ ] Browser checks as in M4
@@ -496,7 +512,6 @@ Goal: v1.8.0 is ready to tag.
   Helm chart:** their own record and release, v1.9.
 - **Lists and detail pages at a time:** the Topology page and the History tab cover the past in this
   release; the engine methods are there when a page wants them.
-- **A whole cluster at once at T:** rebuilds are per namespace, as the Topology page is.
 - **EndpointSlices, Events, status and usage at T:** not recorded (see
   [What "the cluster at T" is](#what-the-cluster-at-t-is)). Recording EndpointSlices would make
   pods' ready state at T exact; it can be weighed once diagnosis needs it.
@@ -589,3 +604,90 @@ Goal: v1.8.0 is ready to tag.
 - **Fixed on the way:** `TestReopenKeepsHistory` expected schema 2 and now follows the migrations.
 - **Checks:** `make test`, `go vet` (also for Linux), `gofmt`, `go test -race` for the store and the
   ledger, the frontend's tests.
+
+### M2: Engines take `at` (2026-12-07)
+
+- **What was built.**
+  - `graph.Engine.ReadAt` builds a cluster's graph at a moment from a `graph.Past`, through the
+    same builders as the live graph, and keeps it in a cache of graphs with a memory cap.
+  - `state.States` is that `Past`, reading the store.
+  - `graph.Compare` and `graph.Union` compare two snapshots.
+  - `signals.Engine.HealthAt` and `OpenAt` give health and open signals at a moment, from
+    history.
+  - `main` wires the store, the Signal engine and the graph engine together. The time machine
+    adds about 35 KB to the binary: the type registry it decodes with was already linked in.
+- **Changed from the plan.**
+  - `ReadAt(ctx, cluster, namespace, at, fn)` instead of `GraphAt` returning a graph. It's shaped
+    like the engine's `Read`, so the server's handlers take either, and a graph handed to `fn` can
+    be dropped from the cache once `fn` returns.
+  - There's no `State` value and no cache of typed objects. Versions stream from the store
+    through `Decode` into the graph, which keeps names, labels and edges only. The cache holds
+    graphs, so whole-cluster rebuilds are affordable and the plan's "a whole cluster is never
+    rebuilt" is dropped from "Not in this release".
+  - The cache is keyed by the moment, not the newest change before it (see Memory and speed).
+  - A graph `Object` gains `Recorded`, so a node rebuilt from history has no status text, and
+    `Query.At` is accepted when it is the graph's own moment.
+- **Which kinds a graph of the past can hold** follows how Opscope reads them in the cluster now:
+  - A kind it's forbidden to list now, or that isn't installed, is named in `partial` with the
+    same codes as live; history couldn't have recorded it either.
+  - EndpointSlices are `not_recorded`.
+  - Pods older than their window are `not_kept`.
+  - With no collector for the cluster (live data off, say), every recorded kind is readable.
+- **Decoding.**
+  - Built-in kinds are decoded with client-go's scheme into the types the cache holds; Gateway
+    API kinds into unstructured objects, as the dynamic client gives them.
+  - ConfigMaps' and Secrets' `data` hold per-key hashes in history (and a Secret's `data` must be
+    base64), so it's dropped on the way back; nothing in a graph reads it.
+  - The resourceVersion comes back from the version's record, since normalization drops it.
+- **Checked against the live map, in Go** (`state.TestHistoryMatchesLive`). Every object in
+  `test/scenarios`, plus a hand-made rollout for what controllers add (owner references, a
+  scheduled pod, an EndpointSlice), goes through the collector's trim, the ledger's `Describe`,
+  SQLite, `States.Objects` and `graph.Build`. The result equals the live graph of the same objects,
+  minus EndpointSlices and status text, across every edge kind. Breaking `Decode` (not restoring
+  the resourceVersion) makes it fail at 115 nodes and edges.
+- **Checked against a real cluster** (`TestTimeMachineAgainstCluster` in `backend/`, opt-in).
+  - The setup: a kind cluster of my own, `opscope-tm`, with the topology, workloads, issues,
+    changes, rollouts and storage scenarios, and Opscope from this branch recording it.
+    `changes.sh live` made its nine changes.
+  - For each of 9 namespaces, the live map from the running server's API and the same namespace
+    rebuilt from its database three seconds later match: every node, edge, field, dangling
+    selector and health state, including the failing pods in `issues-test`. Rebuilds took 2–7 ms.
+  - The only differences were resourceVersions, 1 to 36 per namespace. History records a version
+    per change of spec or metadata; the live objects' resourceVersions also move with status
+    writes. That's correct, but it means "compare with now" must read now from history (now in
+    Decisions and M5).
+  - Comparing 17:52:05 (after history began, before the script) with now in `changes-test` lists
+    exactly what the script did:
+    - the worker Deployment deleted and made again, as a removed and an added UID with their
+      ReplicaSets and pods
+    - shop's rollouts: three new ReplicaSets, two old pods replaced by three after the HPA's
+      scale-up
+    - the Service's `selects` edges gone after Argo CD broke its selector
+    - the ConfigMap and Secret changed
+  - No ledger bug was found, so there are no fix commits.
+- **Measured** (`OPSCOPE_STATE_AT_OBJECTS=… go test ./internal/state -run GraphAtCost -v`). A
+  generated cluster of apps (a Deployment, a ReplicaSet, three pods on three nodes, a Service, a
+  ConfigMap and a Secret each) in namespaces of about 1,000 objects, read through the engine,
+  snapshot included:
+
+  | Cluster | Asked for | Nodes, edges | Uncached | Cached | Cached graph holds |
+  | ------- | --------- | ------------ | -------- | ------ | ------------------ |
+  | 1,003 objects | its one namespace | 1,003, 2,250 | 21 ms | 1 ms | 1.5 MiB (1.6 KiB a node) |
+  | 10,003 objects | one namespace | 1,003, 2,250 | 40 ms | 1 ms | 1.5 MiB |
+  | 10,003 objects | the whole cluster | 10,003, 22,500 | 230 ms | 9 ms | about 26 MiB (2.6 KiB a node) |
+
+  The cache counts 3 KiB an object against its 32 MiB cap.
+- **Open signals at a moment** keep their last recorded count and last-seen time: an occurrence
+  is one row, updated as it goes. Their state at the moment is "open", whatever happened after.
+- **Tests.**
+  - `graph`: `TestCompare`; `TestReadAt` (no `Past`, no moment, the graph's own moment in
+    queries, the same namespace as live minus what history doesn't keep, the cache, recent moments
+    not kept, errors not kept); `TestReadAtPartialAndElsewhere` (routes attached from other
+    namespaces, a backend read from elsewhere and nothing else there, `not_kept` pods, forbidden
+    Secrets, `uncertain`, the cap).
+  - `signals`: `TestHealthAt`, `TestOpenAt`.
+  - `state`: `TestHistoryMatchesLive`, `TestRebuildIsDeterministic` (twice, and after reopening
+    the store), `TestMoment` (no history, before it, after now, inside a gap, at a relist, pods
+    beyond their window, past retention), `TestDecode`.
+  - `storetest`: occurrences open at a moment.
+- **Checks:** `go vet`, `gofmt`, `go test ./...`.

@@ -46,18 +46,18 @@ func apps(ns string, n, podsEach int, nodes []string) []Object {
 		}
 
 		out = append(out,
-			Object{"configmaps", &corev1.ConfigMap{ObjectMeta: meta("configmaps", name+"-config")}, seen},
-			Object{"secrets", &corev1.Secret{ObjectMeta: meta("secrets", name+"-secret")}, seen},
-			Object{"deployments", &appsv1.Deployment{ObjectMeta: meta("deployments", name), Spec: appsv1.DeploymentSpec{
+			Object{Resource: "configmaps", Seen: seen, Object: &corev1.ConfigMap{ObjectMeta: meta("configmaps", name+"-config")}},
+			Object{Resource: "secrets", Seen: seen, Object: &corev1.Secret{ObjectMeta: meta("secrets", name+"-secret")}},
+			Object{Resource: "deployments", Seen: seen, Object: &appsv1.Deployment{ObjectMeta: meta("deployments", name), Spec: appsv1.DeploymentSpec{
 				Template: corev1.PodTemplateSpec{Spec: spec},
-			}}, seen},
+			}}},
 		)
 		rs := meta("replicasets", name+"-5d8c")
 		rs.OwnerReferences = ownedBy("apps/v1", "Deployment", "deployments", name)
-		out = append(out, Object{"replicasets", &appsv1.ReplicaSet{ObjectMeta: rs}, seen})
+		out = append(out, Object{Resource: "replicasets", Seen: seen, Object: &appsv1.ReplicaSet{ObjectMeta: rs}})
 
 		svc := meta("services", name)
-		out = append(out, Object{"services", &corev1.Service{ObjectMeta: svc, Spec: corev1.ServiceSpec{Selector: labels}}, seen})
+		out = append(out, Object{Resource: "services", Seen: seen, Object: &corev1.Service{ObjectMeta: svc, Spec: corev1.ServiceSpec{Selector: labels}}})
 		slice := &discoveryv1.EndpointSlice{ObjectMeta: meta("endpointslices", name+"-x")}
 		slice.OwnerReferences = ownedBy("v1", "Service", "services", name)
 
@@ -68,12 +68,12 @@ func apps(ns string, n, podsEach int, nodes []string) []Object {
 			m.OwnerReferences = ownedBy("apps/v1", "ReplicaSet", "replicasets", name+"-5d8c")
 			s := *spec.DeepCopy()
 			s.NodeName = nodes[(i*podsEach+p)%len(nodes)]
-			out = append(out, Object{"pods", &corev1.Pod{ObjectMeta: m, Spec: s}, seen})
+			out = append(out, Object{Resource: "pods", Seen: seen, Object: &corev1.Pod{ObjectMeta: m, Spec: s}})
 			slice.Endpoints = append(slice.Endpoints, discoveryv1.Endpoint{
 				TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: podName, UID: m.UID},
 			})
 		}
-		out = append(out, Object{"endpointslices", slice, seen})
+		out = append(out, Object{Resource: "endpointslices", Object: slice, Seen: seen})
 	}
 	return out
 }

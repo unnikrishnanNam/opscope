@@ -5,6 +5,8 @@ import (
 	"context"
 	"slices"
 	"time"
+
+	"opscope/internal/resources"
 )
 
 // History is what the engine reads back from the history store: the
@@ -28,6 +30,11 @@ type History interface {
 	Resolved(ctx context.Context, cluster string) ([]Signal, error)
 	// Signal is a signal's newest occurrence.
 	Signal(ctx context.Context, cluster, id string) (Signal, bool, error)
+	// HealthAt is each object's newest recorded health at or before at
+	// (docs/design/time-machine.md).
+	HealthAt(ctx context.Context, cluster string, at time.Time) (map[string]Health, error)
+	// OpenAt lists the signals open at at: opened by then and not resolved.
+	OpenAt(ctx context.Context, cluster string, at time.Time) ([]Signal, error)
 }
 
 // historyTimeout bounds each read of history.
@@ -142,4 +149,54 @@ func (e *Engine) StoredSignal(ctx context.Context, cluster, id string) (Signal, 
 		return Signal{}, false
 	}
 	return s, ok
+}
+
+// HealthAt is health as it was at a moment, from history: a lookup by kind
+// and UID that answers as HealthOf does for now. An object with no
+// transition by then had been healthy since Opscope first saw it, and a
+// kind no detector reads has no health. nil without history.
+func (e *Engine) HealthAt(ctx context.Context, cluster string, at time.Time) (func(resource, uid string) *Health, error) {
+	if e.history == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
+	defer cancel()
+	recorded, err := e.history.HealthAt(ctx, cluster, at)
+	if err != nil {
+		return nil, err
+	}
+	return func(resource, uid string) *Health {
+		if len(e.reg.For(resource)) == 0 {
+			return nil
+		}
+		if h, ok := recorded[uid]; ok {
+			h.Signals = slices.Clone(h.Signals)
+			return &h
+		}
+		return &Health{State: Healthy}
+	}, nil
+}
+
+// OpenAt lists the signals open at a moment in namespace ("" for every
+// one), from history, as they were then: open, whatever happened after.
+// Their counts and last-seen times are their last recorded ones.
+func (e *Engine) OpenAt(ctx context.Context, cluster, namespace string, at time.Time) ([]Signal, error) {
+	if e.history == nil {
+		return nil, resources.ErrNoHistory
+	}
+	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
+	defer cancel()
+	open, err := e.history.OpenAt(ctx, cluster, at)
+	if err != nil {
+		return nil, err
+	}
+	out := open[:0]
+	for _, s := range open {
+		if namespace != "" && s.Resource.Namespace != namespace {
+			continue
+		}
+		s.State, s.Resolved, s.ResolvedFrom = Open, nil, nil
+		out = append(out, s)
+	}
+	return out, nil
 }

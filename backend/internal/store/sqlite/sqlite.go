@@ -805,6 +805,10 @@ func (s *DB) Occurrences(ctx context.Context, q store.OccurrenceQuery) ([]store.
 		where += " AND (resolved = 0 OR resolved >= ?)"
 		args = append(args, ms(q.Since))
 	}
+	if !q.OpenAt.IsZero() {
+		where += " AND opened <= ? AND (resolved = 0 OR resolved > ?)"
+		args = append(args, ms(q.OpenAt), ms(q.OpenAt))
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT cluster, signal, opened, uid, resource, kind, namespace, name, type,
 		severity, resolved, count, evidence, message, owner, last_seen, resolved_from FROM occurrences WHERE `+where+
 		` ORDER BY opened DESC, signal LIMIT ?`,

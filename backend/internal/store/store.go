@@ -323,7 +323,10 @@ type OccurrenceQuery struct {
 	Signal  string
 	Open    bool      // only those still open
 	Since   time.Time // resolved at or after this, or still open
-	Limit   int
+	// OpenAt picks those open at this moment: opened at or before it, and
+	// not resolved by then.
+	OpenAt time.Time
+	Limit  int
 }
 
 // Classes of rows, which retention keeps for different times.
