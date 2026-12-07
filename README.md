@@ -57,13 +57,16 @@ machine or inside the cluster it shows.
   here, filtered; issues that clear stay listed, as far back as history goes. Each object's health
   shows on its page and on the map. An issue still open after a restart carries on as the same
   issue.
-- **Change log:** every change to the cluster, newest first: what changed ("memory limit 512Mi →
-  256Mi", "image web:1.4 → web:1.5", "key LOG_LEVEL changed"), on which object, who made it (a
-  person with kubectl, Helm, Argo CD, Flux or a controller, read from the object's own
-  `managedFields`, with the release or app it came from), and tags that say what kind of change it
-  was (image, resources, config, selector, …). A rollout is one row that opens to its diff and
-  the ReplicaSets and pods it made, including what each container started with. Filters for kind,
-  actor, tag and time, live as changes happen. Changes made while Opscope was stopped are shown
+- **Change log:** every change to the cluster, under a chart of when things changed and broke.
+  Each change is one sentence, newest first ("kubectl-set changed the image of Deployment
+  shop/web"), with what changed under it ("memory limit 512Mi → 256Mi", "key LOG_LEVEL changed")
+  and an icon for who made it: a person with kubectl, a tool (Helm, Argo CD, Flux), a controller,
+  or unknown, read from the object's own `managedFields`, with the release or app it came from.
+  **"Failing after this"** marks a change its object broke soon after. A change opens to what
+  happened next, its diff, and what it caused: a rollout is one row, with the ReplicaSets and pods
+  it made and what each container started with. Point at the chart to see who changed what and
+  what broke at that time. Search all of history, filter by kind, actor and tag (image, resources,
+  config, selector, …), live as changes happen. Changes made while Opscope was stopped are shown
   "between" its stop and restart, never silently missed. Kept in an embedded database in `/data`,
   14 days by default ([storage](docs/deployment.md#storage)).
 - **Detail pages:** an object's health and its issues first, then a summary, containers,
@@ -214,7 +217,7 @@ Shortcuts are ignored while you type in a field.
 | **Issues** | **A failing Deployment's page** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issues-dark.png"><img src="docs/screenshots/issues-light.png" alt="The Issues page of a namespace, worst first: a crash loop open to show what it was read from, with its log showing connection refused, then a route to a missing Service, a Service with no ready endpoints, an image that can't be pulled and more"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issue-detail-dark.png"><img src="docs/screenshots/issue-detail-light.png" alt="A Deployment's detail page marked Failing, with its two issues first: its rollout stopped, and no replica is ready"></picture> |
 | **Changes** | **Diff vs last known good** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.png"><img src="docs/screenshots/changes-light.png" alt="The Changes page of a namespace, newest first: a Deployment's image changed by kubectl-patch, open to its diff and the ReplicaSet and pods its rollout made"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png"><img src="docs/screenshots/history-light.png" alt="A failing Deployment's History tab: its last known good version beside the current one, side by side as YAML with the strategy and image lines changed, and its versions below with their changes and health"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.png"><img src="docs/screenshots/changes-light.png" alt="The Changes page of a namespace: a chart of changes by who made them with the issues that opened under it, then the changes newest first, one sentence each. A Deployment's image changed by kubectl-patch is marked Failing after this and open: failing 2 minutes after the change, its diff, the ReplicaSet and pods its rollout made, and who made it"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png"><img src="docs/screenshots/history-light.png" alt="A failing Deployment's History tab: its last known good version beside the current one, side by side as YAML with the strategy and image lines changed, and its versions below with their changes and health"></picture> |
 | **PersistentVolumeClaims** | **A claim's detail page** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/claims-dark.png"><img src="docs/screenshots/claims-light.png" alt="The PersistentVolumeClaims list, with status, volume, capacity, how full each volume is, and claims that are pending"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/claim-dark.png"><img src="docs/screenshots/claim-light.png" alt="A nearly full claim's detail page: its volume and StorageClass, used and free space, and the pod that uses it"></picture> |
 
