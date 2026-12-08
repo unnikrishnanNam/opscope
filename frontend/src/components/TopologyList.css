@@ -165,3 +165,43 @@
   color: var(--text-muted);
   font-style: italic;
 }
+
+/* Comparing two moments (the time machine): what came, went or changed,
+   in a tag on each row, with a line down its left edge to help. */
+.topo-list-compare-added::after,
+.topo-list-compare-changed::after,
+.topo-list-compare-removed::after {
+  content: "";
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+}
+
+.topo-list-compare-added::after {
+  background: var(--ok-mark);
+}
+
+.topo-list-compare-changed::after {
+  background: var(--warn-mark);
+}
+
+.topo-list-compare-removed::after {
+  border-left: 3px dashed var(--border-strong);
+}
+
+.topo-list-compare-removed {
+  opacity: 0.7;
+}
+
+.topo-list-tag-added {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.topo-list-tag-changed {
+  background: var(--warn-soft);
+  color: var(--warn);
+}

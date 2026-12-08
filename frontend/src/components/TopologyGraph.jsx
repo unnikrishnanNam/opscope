@@ -567,9 +567,9 @@ export function fullName(n) {
 }
 
 // cardLabel is what a screen reader says for a card.
-// COMPARED is the word a card carries when two moments are compared:
-// never colour alone. "same" carries none.
-const COMPARED = { added: "Added", removed: "Removed", changed: "Changed" };
+// COMPARED is the word a card (or a row of the list) carries when two
+// moments are compared: never colour alone. "same" carries none.
+export const COMPARED = { added: "Added", removed: "Removed", changed: "Changed" };
 
 export function cardLabel(n, isFocus) {
   const words = [fullName(n)];

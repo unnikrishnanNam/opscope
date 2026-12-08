@@ -180,6 +180,10 @@ describe("pageOf", () => {
   it("is the object's own page", () => {
     expect(pageOf("lab", present)).toEqual({ path: "/c/lab/network/services/shop/web", kind: "Service" });
   });
+  it("is none for an object removed between two compared moments", () => {
+    expect(pageOf("lab", { ...present, compare: "removed" })).toBeNull();
+    expect(pageOf("lab", { ...present, compare: "added" })).not.toBeNull();
+  });
   it("is a group's workload's page", () => {
     const group = { ...present, resource: "pods", kind: "Pod", name: "api", pods: { owner: "uid-api", ownerKind: "ReplicaSet", members: [] } };
     expect(pageOf("lab", group)).toEqual({ path: "/c/lab/workloads/replicasets/shop/api", kind: "ReplicaSet" });

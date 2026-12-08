@@ -30,8 +30,8 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-08):** M5 committed with one item open: the map's list view (what narrow screens
-show) doesn't mark what came, went or changed yet. M6 is next once that's done.
+**Status (2026-12-08):** M5 done: two moments compared on the map, in its list view and in words. M6
+is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -493,13 +493,13 @@ Goal: the Topology page shows any covered moment, by mouse, keyboard and screen 
 
 Goal: what changed between two moments, on the map and in words.
 
-- [~] Two handles; the union map with added, removed and changed cards; the list beside it with the
+- [x] Two handles; the union map with added, removed and changed cards; the list beside it with the
       changes in between; both moments read from history, "now" too (see Comparing two moments).
-      The map's list view doesn't show the marks yet (see notes)
+      The map's list view marks them too (see notes)
 - [x] "Compare with now"; "Compare before and after" on Changes rows; ~~"Show on the map at this
       version"~~ "Map at this version" in the History tab; "Map when this opened" on issues
-- [~] Browser checks as in M4: light and dark, wide and 375 px, keyboard on both handles, every way
-      in; the list view at 375 px is where the open item was found
+- [x] Browser checks as in M4: light and dark, wide and 375 px, keyboard on both handles, every way
+      in
 
 ## Phase M6: Bookmarks and export
 
@@ -907,9 +907,16 @@ Goal: v1.8.0 is ready to tag.
   removed, 6 changed, as M2's check found); before and after Argo CD broke the Service's selector
   (the Service changed, its pods lost their `selects` edges); the History tab's links (version 3,
   the bad tag rolling out); an issue's link; both handles' keys; dark mode and 375 px.
-- **Open: the list view.** At 375 px the map shows as a list (`TopologyList`), which doesn't show
-  the marks yet: a comparison there lists both moments' objects without saying which came, went or
-  changed. "What's different" under it does say so. The list needs the same tag as the cards.
+- **The list view** (what 375 px shows, `TopologyList`) was committed without the marks, and
+  finished after. Each row carries the same tag as a card, with a line down its left edge; a
+  removed row is faded. A changed row says what differs ("What differs: version, edges"), a group
+  of pods its counts, and each pod of a group its own mark. A connection that came or went says so
+  ("Owns ReplicaSet shop-866d9485b (added)"). A pod with no status at all, in the past, is listed by
+  name rather than "(Unknown)".
+- **A removed object doesn't link** (`pageOf`), in the list or the map's panel. It's gone, and a
+  page of the same name now is another object, as the old and new `worker` Deployments showed. A
+  group of pods still links to its workload, which may still be there.
 - **Tests:** `topologyRequest.test.js` (comparing, namespace only), `scrubberRequest.test.js`
-  (`topologyLink`, `withCompare`, `pairText`), `view.test.js` (`compareOf`, merged edges).
-- **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests (207) and build.
+  (`topologyLink`, `withCompare`, `pairText`), `view.test.js` (`compareOf`, merged edges, no page
+  for a removed object).
+- **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests (208) and build.

@@ -198,6 +198,9 @@ const OWNER_RESOURCES = {
 };
 export function pageOf(clusterId, n) {
   if (!clusterId || n.presence !== "present") return null;
+  // Comparing two moments, an object removed since is gone: a page of the
+  // same name now is another object. (A group's workload may still be there.)
+  if (n.compare === "removed" && !n.pods) return null;
   // A group card has its workload's namespace and name.
   const [resource, kind] = n.pods ? [OWNER_RESOURCES[n.pods.ownerKind], n.pods.ownerKind] : [n.resource, n.kind];
   const path = resource && detailPath(clusterId, resource, n.namespace, n.name);
