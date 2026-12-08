@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { Link } from "react-router";
 import { age } from "../format.js";
 import { actorClassLabel, actorLabel } from "../pages/changesRequest.js";
 import HealthBadge from "./HealthBadge.jsx";
@@ -17,7 +18,9 @@ import "./HistoryTimeline.css";
 
 const OPS = { created: PlusIcon, updated: PencilIcon, deleted: TrashIcon, effective: PlayIcon };
 
-export default function HistoryTimeline({ history, picked = [], onPick }) {
+//   mapLink   (version) => a link to the Topology page at that version, or
+//             nothing (the time machine)
+export default function HistoryTimeline({ history, picked = [], onPick, mapLink }) {
   const items = timeline(history);
   const toggle = (version) => {
     if (picked.includes(version)) {
@@ -40,6 +43,7 @@ export default function HistoryTimeline({ history, picked = [], onPick }) {
                 picked={picked.includes(item.v.version)}
                 onToggle={() => toggle(item.v.version)}
                 first={item.first}
+                mapTo={mapLink?.(item.v)}
               />
             );
           case "health":
@@ -69,7 +73,7 @@ export default function HistoryTimeline({ history, picked = [], onPick }) {
   );
 }
 
-function VersionRow({ v, picked, onToggle, first }) {
+function VersionRow({ v, picked, onToggle, first, mapTo }) {
   const id = useId();
   const c = v.change;
   const Icon = OPS[c?.op ?? (v.deleted ? "deleted" : "created")] ?? PencilIcon;
@@ -90,6 +94,11 @@ function VersionRow({ v, picked, onToggle, first }) {
             <span className="history-lkg" title="The newest version that was healthy for five minutes in a row while it was current">
               last known good
             </span>
+          )}
+          {mapTo && !v.deleted && (
+            <Link className="history-map" to={mapTo}>
+              Map at this version
+            </Link>
           )}
         </div>
         {c && (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardKind, pageOf, shape, statusSummary, unreadable, worstHealth } from "./view.js";
+import { cardKind, compareOf, pageOf, shape, statusSummary, unreadable, worstHealth } from "./view.js";
 
 // Answers shaped like GET /graph/…: node(id) for "resource/namespace/name".
 const KINDS = {
@@ -189,5 +189,42 @@ describe("pageOf", () => {
     expect(pageOf("lab", { ...present, presence: "unknown" })).toBeNull();
     expect(pageOf("lab", { ...present, resource: undefined, kind: "Installation" })).toBeNull();
     expect(pageOf(undefined, present)).toBeNull();
+  });
+});
+
+describe("compareOf: a group of pods between two moments", () => {
+  it("is added or removed when every pod was, changed when any was", () => {
+    expect(compareOf([{ compare: "added" }, { compare: "added" }])).toEqual({ compare: "added", compareNote: "2 added" });
+    expect(compareOf([{ compare: "removed" }, { compare: "removed" }])).toEqual({ compare: "removed", compareNote: "2 removed" });
+    expect(compareOf([{ compare: "added" }, { compare: "removed" }, { compare: "same" }])).toEqual({
+      compare: "changed",
+      compareNote: "1 added, 1 removed",
+    });
+    expect(compareOf([{ compare: "same" }, { compare: "same" }])).toEqual({ compare: "same" });
+  });
+  it("is nothing when not comparing", () => {
+    expect(compareOf([{}, {}])).toEqual({});
+  });
+  it("marks an edge from a group same unless every pod's edge came or went", () => {
+    const pod = (name, compare) => ({ id: name, resource: "pods", kind: "Pod", namespace: "shop", name, presence: "present", compare });
+    const answer = {
+      nodes: [
+        { id: "d", resource: "deployments", kind: "Deployment", namespace: "shop", name: "web", presence: "present", compare: "same" },
+        { id: "cm", resource: "configmaps", kind: "ConfigMap", namespace: "shop", name: "cfg", presence: "present", compare: "same" },
+        pod("a", "removed"),
+        pod("b", "added"),
+      ],
+      edges: [
+        { id: "da", from: "d", to: "a", kind: "owns", compare: "removed" },
+        { id: "db", from: "d", to: "b", kind: "owns", compare: "added" },
+        { id: "acm", from: "a", to: "cm", kind: "references", compare: "removed" },
+        { id: "bcm", from: "b", to: "cm", kind: "references", compare: "added" },
+      ],
+    };
+    const v = shape(answer);
+    const group = v.nodes.find((n) => n.pods);
+    expect(group.compare).toBe("changed");
+    expect(group.compareNote).toBe("1 added, 1 removed");
+    expect(v.edges.map((e) => e.compare)).toEqual(["same", "same"]);
   });
 });

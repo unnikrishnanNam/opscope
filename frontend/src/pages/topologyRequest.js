@@ -10,6 +10,9 @@ import { atParam, parseAt } from "./scrubberRequest.js";
 //   fitPath  the path without the moment: the map is fitted on screen again
 //            when it changes, and not when only the moment does
 //   at       the moment, in milliseconds, or null for now
+//   compare  { from, to } in milliseconds when two moments are compared (to
+//            null: now); a namespace's map only, and path is then
+//            /graph/compare
 //   key      what the view is about, without the depth or the moment: a new
 //            one starts it afresh (no selection), a new depth or moment
 //            keeps it
@@ -42,8 +45,15 @@ export const GRAPH_KINDS = [
 export function topologyRequest(params) {
   const r = request(params);
   const at = r.mode === "pick" ? null : parseAt(params.get("at"));
-  const path = r.path && at !== null ? `${r.path}&at=${encodeURIComponent(atParam(at))}` : r.path;
-  return { ...r, path, fitPath: r.path, at };
+  const from = r.mode === "namespace" ? parseAt(params.get("from")) : null;
+  const enc = encodeURIComponent;
+  if (from !== null) {
+    const to = at === null ? "" : `&to=${enc(atParam(at))}`;
+    const path = `/graph/compare?namespace=${enc(r.namespace)}&from=${enc(atParam(from))}${to}`;
+    return { ...r, path, fitPath: r.path, at, compare: { from, to: at } };
+  }
+  const path = r.path && at !== null ? `${r.path}&at=${enc(atParam(at))}` : r.path;
+  return { ...r, path, fitPath: r.path, at, compare: null };
 }
 
 function request(params) {

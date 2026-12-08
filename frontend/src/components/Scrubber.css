@@ -178,3 +178,23 @@
     display: none;
   }
 }
+
+/* Comparing: the stretch between the two moments, and the earlier handle,
+   which is the later one's outline. */
+.scrubber-between {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--signal-soft);
+  pointer-events: none;
+}
+
+.scrubber-handle-from::before {
+  background: var(--signal);
+  opacity: 0.6;
+}
+
+.scrubber-handle-from::after {
+  background: var(--surface);
+  border-color: var(--signal);
+}

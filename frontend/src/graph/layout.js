@@ -466,7 +466,7 @@ function routeEdges(routes, items) {
     // The arrowhead goes where the edge points, at the end of what it needs:
     // the path's start when that's the card on the left.
     const toLeft = e.to === chain[0];
-    return { id: e.id, from: e.from, to: e.to, kind: e.kind, optional: Boolean(e.optional), path, toLeft };
+    return { id: e.id, from: e.from, to: e.to, kind: e.kind, optional: Boolean(e.optional), compare: e.compare, path, toLeft };
   });
 }
 

@@ -30,8 +30,8 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-08):** M4 done: the Topology page has the scrubber, by mouse, keyboard and screen
-reader. M5 is next.
+**Status (2026-12-08):** M5 committed with one item open: the map's list view (what narrow screens
+show) doesn't mark what came, went or changed yet. M6 is next once that's done.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -493,11 +493,13 @@ Goal: the Topology page shows any covered moment, by mouse, keyboard and screen 
 
 Goal: what changed between two moments, on the map and in words.
 
-- [ ] Two handles; the union map with added, removed and changed cards; the list beside it with the
-      changes in between; both moments read from history, "now" too (see Comparing two moments)
-- [ ] "Compare with now"; "Compare before and after" on Changes rows; "Show on the map at this
-      version" in the History tab; "Map when this opened" on issues
-- [ ] Browser checks as in M4
+- [~] Two handles; the union map with added, removed and changed cards; the list beside it with the
+      changes in between; both moments read from history, "now" too (see Comparing two moments).
+      The map's list view doesn't show the marks yet (see notes)
+- [x] "Compare with now"; "Compare before and after" on Changes rows; ~~"Show on the map at this
+      version"~~ "Map at this version" in the History tab; "Map when this opened" on issues
+- [~] Browser checks as in M4: light and dark, wide and 375 px, keyboard on both handles, every way
+      in; the list view at 375 px is where the open item was found
 
 ## Phase M6: Bookmarks and export
 
@@ -873,3 +875,41 @@ Goal: v1.8.0 is ready to tag.
     `TestLedgerMarksHistoryWholeAfterTheFirstLists` and `MarkComplete` in the conformance suite.
     `TestMoment` adds a gap's edges.
 - **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests and build.
+
+### M5: Compare two moments (2026-12-08)
+
+- **`?from=`** (the earlier moment) turns a namespace's map into a comparison with `?at=`, or with
+  now when there's none: the page asks `/graph/compare`, which reads both from history. Only a
+  namespace's map compares; an object's and a search's don't (`topologyRequest`'s `compare`).
+- **On the map**, added cards are outlined green, removed ones dashed and faded, changed ones
+  amber, and each carries a tag in words ("Added", "Removed", "Changed"); their names for screen
+  readers say it too. A group of pods is added or removed when every pod was, otherwise changed,
+  and says the counts ("1 added, 1 removed") on its last line (`compareOf`). An edge merged from
+  several pods is "same" unless every one of them came, or every one went. Edges that came are
+  green, those that went dashed; `layout` now carries an edge's `compare` through. Places are kept
+  as at a moment in the past (`keepPlaces`).
+- **The scrubber** gets "Compare": an earlier handle, one moment before the later one, which can't
+  pass it; the stretch between is shaded. Each handle is its own slider (with ← and →, Shift, Home;
+  End only on the later one). Dragging moves the nearer one. "Stop comparing" takes it away.
+- **Under the map,** "What's different": the counts, the added, removed and changed objects by kind
+  and name (linked while they exist; a changed one says what: version, presence, health, edges),
+  and the changes recorded in between, from `/changes?since=&until=`, in the Changes page's own list.
+- **Words for two moments** (`pairText`): "14:00:00, 2 hours ago → now", and for two in the same
+  second, a change's before and after, "just before and after 14:02:10".
+- **Ways in:** "Compare with now" in the bar at a moment and in the palette (with "Stop comparing");
+  "Compare before and after" on every change in a namespace, from just before it (or from the
+  start of the gap it was made in) to when it was seen; "Map at this version" on each version in
+  the History tab, for the kinds the map draws; "Map when this opened" on issues, around the object
+  or the pods' workload.
+- **Found and fixed:** the bar's "Compare with now" set the earlier moment without clearing `?at=`,
+  so it compared a moment with itself. It now does what the palette command does.
+- **Checked on the kind cluster:** `changes-test` from before `changes.sh` to 18:00 (9 added, 5
+  removed, 6 changed, as M2's check found); before and after Argo CD broke the Service's selector
+  (the Service changed, its pods lost their `selects` edges); the History tab's links (version 3,
+  the bad tag rolling out); an issue's link; both handles' keys; dark mode and 375 px.
+- **Open: the list view.** At 375 px the map shows as a list (`TopologyList`), which doesn't show
+  the marks yet: a comparison there lists both moments' objects without saying which came, went or
+  changed. "What's different" under it does say so. The list needs the same tag as the cards.
+- **Tests:** `topologyRequest.test.js` (comparing, namespace only), `scrubberRequest.test.js`
+  (`topologyLink`, `withCompare`, `pairText`), `view.test.js` (`compareOf`, merged edges).
+- **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests (207) and build.

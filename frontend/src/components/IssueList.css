@@ -190,3 +190,12 @@
   font-weight: var(--weight-strong);
   color: var(--text-muted);
 }
+
+/* The Topology page when the issue opened (the time machine). */
+.issue-map {
+  display: inline-block;
+  margin-top: var(--space-1);
+  margin-right: var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+}

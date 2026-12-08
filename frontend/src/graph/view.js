@@ -101,6 +101,7 @@ export function shape(answer, { expanded = new Set() } = {}) {
       presence: "present",
       status: statusSummary(list),
       health: worstHealth(list),
+      ...compareOf(list),
       pods: { owner, ownerKind: ownerNode.kind, members: list },
     });
   }
@@ -118,6 +119,9 @@ export function shape(answer, { expanded = new Set() } = {}) {
       seen.count++;
       seen.optional = seen.optional && Boolean(e.optional);
       seen.evidence.push(...(e.evidence ?? []));
+      // Comparing two moments: the same edge from several pods was there at
+      // both unless every one of them came, or every one went.
+      if (seen.compare !== e.compare) seen.compare = "same";
     } else {
       merged.set(key, { ...e, id: key, from, to, count: 1, optional: Boolean(e.optional), evidence: [...(e.evidence ?? [])] });
     }
@@ -135,6 +139,23 @@ export function shape(answer, { expanded = new Set() } = {}) {
     focus,
     folded,
   };
+}
+
+// compareOf is how a group of pods compares between two moments: added or
+// removed when every pod was, otherwise changed when any of them was, with
+// the counts in words ("1 added, 1 removed"). Nothing when not comparing.
+export function compareOf(pods) {
+  if (!pods.some((p) => p.compare)) return {};
+  const counts = { added: 0, removed: 0, changed: 0 };
+  for (const p of pods) if (p.compare in counts) counts[p.compare]++;
+  const words = Object.entries(counts)
+    .filter(([, n]) => n)
+    .map(([k, n]) => `${n} ${k}`)
+    .join(", ");
+  for (const k of ["added", "removed"]) {
+    if (counts[k] === pods.length) return { compare: k, compareNote: words };
+  }
+  return words ? { compare: "changed", compareNote: words } : { compare: "same" };
 }
 
 // statusSummary sums up a group's statuses: "3 Running", "2 Running, 1 Pending".

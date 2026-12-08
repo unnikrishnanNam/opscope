@@ -4,13 +4,16 @@ import {
   healthAt,
   momentText,
   momentsOf,
+  pairText,
   nextMoment,
   parseAt,
   previousMoment,
   scrubRange,
   snap,
   timelinePathFor,
+  topologyLink,
   withAt,
+  withCompare,
 } from "./scrubberRequest.js";
 
 const t = (m) => Date.UTC(2026, 11, 7, 14, m);
@@ -71,10 +74,34 @@ describe("words", () => {
     expect(momentText(now - 60_000, now)).toMatch(/1 minute ago$/);
     expect(momentText(new Date(2026, 11, 5, 9, 0, 0).getTime(), now)).toMatch(/Dec.*5.*09:00:00, 2 days ago$|5.*Dec.*09:00:00, 2 days ago$/);
   });
+  it("say two compared moments, and one change's before and after", () => {
+    const now = new Date(2026, 11, 7, 17, 2, 10).getTime();
+    const at = new Date(2026, 11, 7, 14, 2, 10, 500).getTime();
+    expect(pairText(at - 1, at, now)).toBe("just before and after 14:02:10, 3 hours ago");
+    expect(pairText(at - 3600_000, at, now)).toBe("13:02:10, 4 hours ago → 14:02:10, 3 hours ago");
+    expect(pairText(at, null, now)).toBe("14:02:10, 3 hours ago → now");
+  });
   it("find the health strip's bucket", () => {
     const timeline = { step: 600, health: [{ from: "2026-12-07T14:00:00Z", failing: 1 }, { from: "2026-12-07T14:10:00Z", failing: 2 }] };
     expect(healthAt(timeline, t(12)).failing).toBe(2);
     expect(healthAt(timeline, t(9)).failing).toBe(1);
     expect(healthAt(timeline, t(30))).toBeNull();
+  });
+});
+
+describe("links into the time machine", () => {
+  it("open a namespace comparing before and after a change", () => {
+    const link = topologyLink("lab", { namespace: "shop", from: t(2) - 1, at: t(2) }, "?ns=other&range=6h&tab=history");
+    expect(link).toBe("/c/lab/topology?ns=shop&range=6h&from=2026-12-07T14%3A01%3A59.999Z&at=2026-12-07T14%3A02%3A00.000Z");
+  });
+  it("open an object's map at a moment", () => {
+    expect(topologyLink("lab", { object: "deployments/shop/web", at: t(2) })).toBe(
+      "/c/lab/topology?object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z",
+    );
+  });
+  it("turn comparing on and off", () => {
+    const p = new URLSearchParams("ns=shop&at=2026-12-07T14:02:00.000Z");
+    expect(withCompare(p, t(0)).get("from")).toBe("2026-12-07T14:00:00.000Z");
+    expect(withCompare(withCompare(p, t(0)), null).has("from")).toBe(false);
   });
 });

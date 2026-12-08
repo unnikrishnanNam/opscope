@@ -61,3 +61,21 @@ describe("a moment in the past", () => {
     expect(topologyRequest(new URLSearchParams(at.slice(1))).at).toBeNull();
   });
 });
+
+describe("comparing two moments", () => {
+  const from = "&from=2026-12-07T14:00:00.000Z";
+  it("asks for a comparison with ?from=, to ?at= or now", () => {
+    const withNow = topologyRequest(new URLSearchParams("ns=shop" + from));
+    expect(withNow.path).toBe("/graph/compare?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z");
+    expect(withNow.compare).toEqual({ from: Date.UTC(2026, 11, 7, 14), to: null });
+    const withAt = topologyRequest(new URLSearchParams("ns=shop" + from + "&at=2026-12-07T15:00:00.000Z"));
+    expect(withAt.path).toBe("/graph/compare?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z&to=2026-12-07T15%3A00%3A00.000Z");
+    expect(withAt.key).toBe(withNow.key);
+    expect(withAt.fitPath).toBe("/graph/subgraph?namespace=shop");
+  });
+  it("is for a namespace's map only", () => {
+    expect(topologyRequest(new URLSearchParams("object=deployments/shop/api" + from)).compare).toBeNull();
+    expect(topologyRequest(new URLSearchParams("ns=shop&q=pods using x" + from)).compare).toBeNull();
+    expect(topologyRequest(new URLSearchParams("ns=shop")).compare).toBeNull();
+  });
+});

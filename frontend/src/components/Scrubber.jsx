@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
-import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, previousMoment, snap } from "../pages/scrubberRequest.js";
+import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, snap } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
 import { SegmentedControl } from "./Toggle.jsx";
 import "./Scrubber.css";
@@ -17,6 +17,9 @@ import "./Scrubber.css";
 //   range      one of SCRUB_RANGES' values, and onRange to pick another
 //   subject    what the map is of, for the slider's name: "shop"
 //   handleId   the handle's id, so a command can focus it
+//   compareFrom  comparing: the earlier moment (null: not comparing), and
+//              onCompare to move it or stop (null); without onCompare there's
+//              no Compare button (only a namespace's map can compare)
 //
 // The handle snaps to moments when something changed (a change, a health
 // transition, a gap's edge): between two of them the map is the same.
@@ -24,9 +27,9 @@ import "./Scrubber.css";
 
 const BLIND = new Set(["opscope_stopped", "stopped", "unreachable"]);
 
-export default function Scrubber({ timeline, at, onChange, range, onRange, subject, handleId }) {
+export default function Scrubber({ timeline, at, onChange, range, onRange, subject, handleId, compareFrom = null, onCompare }) {
   const trackRef = useRef(null);
-  const dragging = useRef(false);
+  const dragging = useRef(null); // "at" or "from" while a handle is dragged
   const to = Date.parse(timeline.to);
   const step = timeline.step * 1000;
   // The bar spans the buckets, which start on a round time; the moments
@@ -38,6 +41,7 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
   const from = Math.max(Date.parse(timeline.from), timeline.completeSince ? Date.parse(timeline.completeSince) : 0);
   const moments = momentsOf(timeline).filter((m) => m >= from);
   const pos = (ms) => Math.min(100, Math.max(0, ((ms - barFrom) / span) * 100));
+  const comparing = compareFrom !== null;
 
   const buckets = timeline.buckets.map((b, i) => {
     const start = Date.parse(b.from);
@@ -47,9 +51,18 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
   const max = Math.max(1, ...buckets.map((b) => b.total));
   const gaps = (timeline.gaps ?? []).filter((g) => BLIND.has(g.reason));
 
-  const go = (ms) => {
+  // The later handle ("at") can go anywhere after the earlier one, now
+  // included; the earlier one ("from") anywhere before the later one.
+  const later = at ?? to;
+  const goAt = (ms) => {
     if (ms === undefined) return;
-    onChange(ms === null || ms >= to ? null : ms);
+    const next = ms === null || ms >= to ? null : ms;
+    if (comparing && (next ?? to) <= compareFrom) return;
+    onChange(next);
+  };
+  const goFrom = (ms) => {
+    if (ms === undefined || ms === null || ms >= later) return;
+    onCompare(Math.max(ms, from));
   };
   const timeAt = (clientX) => {
     const box = trackRef.current.getBoundingClientRect();
@@ -59,36 +72,44 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
   };
   const onPointerDown = (e) => {
     if (e.button !== 0) return;
-    dragging.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
-    document.getElementById(handleId)?.focus({ preventScroll: true });
-    go(timeAt(e.clientX));
+    const t = timeAt(e.clientX);
+    // Comparing, the nearer handle moves.
+    const which = comparing && Math.abs((t ?? to) - compareFrom) < Math.abs((t ?? to) - later) ? "from" : "at";
+    dragging.current = which;
+    document.getElementById(which === "from" ? `${handleId}-from` : handleId)?.focus({ preventScroll: true });
+    (which === "from" ? goFrom : goAt)(t);
   };
   const onPointerMove = (e) => {
     if (!dragging.current) return;
     const t = timeAt(e.clientX);
-    if (t !== at) go(t);
+    if (dragging.current === "from") {
+      if (t !== compareFrom) goFrom(t);
+    } else if (t !== at) goAt(t);
   };
   const onPointerUp = () => {
-    dragging.current = false;
+    dragging.current = null;
   };
-  const onKeyDown = (e) => {
-    const shown = at ?? to;
+  // keys moves a handle that shows value (null: now) by the arrow keys,
+  // Home and End, and hands where to to go.
+  const keys = (value, go, canBeNow) => (e) => {
+    const shown = value ?? to;
     let next;
     switch (e.key) {
       case "ArrowLeft":
       case "ArrowDown":
-        next = e.shiftKey ? Math.max(from, shown - step) : previousMoment(at, moments, from);
+        next = e.shiftKey ? Math.max(from, shown - step) : previousMoment(value, moments, from);
         break;
       case "ArrowRight":
       case "ArrowUp":
-        next = e.shiftKey ? (at === null ? undefined : shown + step) : nextMoment(at, moments);
+        next = e.shiftKey ? (value === null ? undefined : shown + step) : nextMoment(value, moments);
+        if (next === null && !canBeNow) next = undefined;
         break;
       case "Home":
         next = from;
         break;
       case "End":
-        next = null;
+        next = canBeNow ? null : undefined;
         break;
       default:
         return;
@@ -96,9 +117,15 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
     e.preventDefault();
     go(next);
   };
+  const startComparing = () => {
+    const earlier = previousMoment(at, moments, from) ?? Math.max(from, later - step);
+    if (earlier < later) onCompare(earlier);
+    setTimeout(() => document.getElementById(`${handleId}-from`)?.focus(), 0);
+  };
 
   const health = at === null ? timeline.health?.at(-1) : healthAt(timeline, at);
-  const valueText = `${at === null ? "Now" : momentText(at)}${healthWords(health)}`;
+  const valueText = `${comparing ? "Later: " : ""}${at === null ? "Now" : momentText(at)}${healthWords(health)}`;
+  const fromText = comparing ? `Earlier: ${momentText(compareFrom)}${healthWords(healthAt(timeline, compareFrom))}` : "";
 
   return (
     <section className="scrubber" aria-label="History">
@@ -121,9 +148,19 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
           }))}
         />
         <span className="scrubber-when" aria-hidden="true">
-          {at === null ? "Now" : momentText(at)}
+          {comparing ? pairText(compareFrom, at) : at === null ? "Now" : momentText(at)}
         </span>
-        {at !== null && (
+        {onCompare &&
+          (comparing ? (
+            <Button size="sm" onClick={() => onCompare(null)}>
+              Stop comparing
+            </Button>
+          ) : (
+            <Button size="sm" onClick={startComparing}>
+              Compare
+            </Button>
+          ))}
+        {at !== null && !comparing && (
           <Button size="sm" onClick={() => onChange(null)}>
             Back to now
           </Button>
@@ -167,19 +204,50 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
             )
           );
         })}
+        {comparing && (
+          <span
+            className="scrubber-between"
+            style={{ left: inside(pos(compareFrom), 7), width: inside(pos(later) - pos(compareFrom), 0) }}
+            aria-hidden="true"
+          />
+        )}
+        {comparing && (
+          <div
+            id={`${handleId}-from`}
+            className="scrubber-handle scrubber-handle-from"
+            style={{ left: inside(pos(compareFrom), 0) }}
+            role="slider"
+            tabIndex={0}
+            aria-label={subject ? `Earlier moment the map of ${subject} is compared from` : "Earlier moment compared from"}
+            aria-valuemin={from}
+            aria-valuemax={later}
+            aria-valuenow={compareFrom}
+            aria-valuetext={fromText}
+            aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Home"
+            onKeyDown={keys(compareFrom, goFrom, false)}
+          />
+        )}
         <div
           id={handleId}
-          className={`scrubber-handle${at === null ? " scrubber-handle-now" : ""}`}
+          className={`scrubber-handle${at === null && !comparing ? " scrubber-handle-now" : ""}`}
           style={{ left: inside(pos(at ?? to), 0) }}
           role="slider"
           tabIndex={0}
-          aria-label={subject ? `Moment the map of ${subject} shows` : "Moment the map shows"}
-          aria-valuemin={from}
+          aria-label={
+            comparing
+              ? subject
+                ? `Later moment the map of ${subject} is compared to`
+                : "Later moment compared to"
+              : subject
+                ? `Moment the map of ${subject} shows`
+                : "Moment the map shows"
+          }
+          aria-valuemin={comparing ? compareFrom : from}
           aria-valuemax={to}
           aria-valuenow={at ?? to}
           aria-valuetext={valueText}
           aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Home End"
-          onKeyDown={onKeyDown}
+          onKeyDown={keys(at, goAt, true)}
         />
       </div>
 
@@ -189,7 +257,9 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
         <span>now</span>
       </div>
       <p className="scrubber-hint">
-        Drag, or use ← and → to step from one change to the next; Shift moves further. End comes back to now.
+        {comparing
+          ? "Drag either handle, or use ← and → on it: the map shows what's different from the earlier moment to the later one."
+          : "Drag, or use ← and → to step from one change to the next; Shift moves further. End comes back to now."}
       </p>
     </section>
   );

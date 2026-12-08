@@ -1,6 +1,8 @@
 // The time machine's scrubber on the Topology page (docs/design/time-machine.md, M4):
 //
 //   ?at=2026-12-07T14:02:10Z   the moment the map shows; none is now
+//   ?from=2026-12-07T13:00:00Z comparing: the earlier moment, with ?at= (or
+//                              now) the later one; a namespace's map only
 //   ?range=24h                 how much of history the scrubber spans
 //
 // A moment is kept as milliseconds since the epoch; null is now.
@@ -38,6 +40,28 @@ export function withAt(params, ms) {
   if (ms === null) next.delete("at");
   else next.set("at", atParam(ms));
   return next;
+}
+
+// withCompare is the page's URL comparing from a moment (null: not
+// comparing), keeping the rest.
+export function withCompare(params, ms) {
+  const next = new URLSearchParams(params);
+  if (ms === null) next.delete("from");
+  else next.set("from", atParam(ms));
+  return next;
+}
+
+// topologyLink is a link to the Topology page: a namespace's map, or an
+// object's, at a moment (at), or comparing two (from, at). search is the
+// page's own query, whose namespace and range it keeps.
+export function topologyLink(clusterId, { namespace, object, from, at } = {}, search = "") {
+  const q = new URLSearchParams(search);
+  for (const k of ["object", "q", "depth", "from", "at", "change", "tab", "compare"]) q.delete(k);
+  if (namespace) q.set("ns", namespace);
+  if (object) q.set("object", object);
+  if (from !== undefined && from !== null) q.set("from", atParam(from));
+  if (at !== undefined && at !== null) q.set("at", atParam(at));
+  return `/c/${encodeURIComponent(clusterId)}/topology?${q}`;
 }
 
 // timelinePathFor is the scrubber's timeline: changes, issues, gaps, the
@@ -100,6 +124,15 @@ export function healthAt(timeline, ms) {
     if (ms >= from && ms < from + step) return health[i];
   }
   return null;
+}
+
+// pairText says two compared moments in words: "14:00:00, 2 hours ago →
+// 15:00:00, an hour ago", or "just before and after 14:02:10, …" for two
+// in the same second (a change, compared before and after).
+export function pairText(from, to, now = Date.now()) {
+  const later = to ?? now;
+  if (to !== null && Math.floor(from / 1000) === Math.floor(later / 1000)) return `just before and after ${momentText(later, now)}`;
+  return `${momentText(from, now)} → ${to === null ? "now" : momentText(to, now)}`;
 }
 
 // momentText says a moment in words: "14:02:10, 3 hours ago", or with the

@@ -162,3 +162,10 @@
     grid-column: 2;
   }
 }
+
+/* The Topology page at this version (the time machine). */
+.history-map {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
