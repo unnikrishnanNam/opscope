@@ -3,9 +3,14 @@ package signals
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"opscope/internal/bus"
+	"opscope/internal/collector"
 	"opscope/internal/resources"
 )
 
@@ -83,3 +88,99 @@ func TestOpenAt(t *testing.T) {
 		t.Errorf("every namespace: %+v", all)
 	}
 }
+
+// restartHistory is what history says after a stop: some signals open and
+// some objects unhealthy.
+type restartHistory struct {
+	pastHistory
+	stopped time.Time
+	open    []Signal
+	health  map[string]Health
+}
+
+func (h *restartHistory) Stopped() time.Time                             { return h.stopped }
+func (h *restartHistory) Since(context.Context, string) time.Time        { return h.stopped.Add(-time.Hour) }
+func (h *restartHistory) Open(context.Context, string) ([]Signal, error) { return h.open, nil }
+func (h *restartHistory) Health(context.Context, string) (map[string]Health, error) {
+	return h.health, nil
+}
+
+// After a restart, Services are listed before pods. A Service whose
+// selector matches nothing was degraded when Opscope stopped; it must stay
+// degraded, its signal must continue, and nothing may flip while the world
+// can't see pods yet (docs/design/time-machine.md, M3 notes).
+func TestRestartSettlesBeforeEvaluating(t *testing.T) {
+	f := newFakeFeed()
+	typo := service("typo", map[string]string{"app": "shpo"})
+	web := labelled("web-1", map[string]string{"app": "shop"}, true)
+	f.cluster("lab", map[string][]runtime.Object{"services": {typo}, "pods": {web}}, map[string]string{"pods": collector.ModePending})
+	stopped := time.Now().Add(-time.Hour)
+	id := SignalID("lab", "uid-typo", "selector_matches_nothing")
+	first := stopped.Add(-2 * time.Hour)
+	h := &restartHistory{stopped: stopped,
+		open: []Signal{{ID: id, Type: "selector_matches_nothing", Severity: Warning, Cluster: "lab", State: Open,
+			Resource:  Ref{UID: "uid-typo", Resource: "services", Kind: "Service", Namespace: "shop", Name: "typo"},
+			FirstSeen: first, LastSeen: stopped}},
+		health: map[string]Health{"uid-typo": {State: Degraded, Since: first, Signals: []string{id}}}}
+
+	var mu sync.Mutex
+	var published []bus.Event
+	sub := f.bus.Subscribe(1024)
+	go func() {
+		for ev := range sub.C {
+			mu.Lock()
+			published = append(published, ev)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(sub.Close)
+
+	e := NewEngine(f, Default, quiet)
+	e.SetHistory(h)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// A change starts the live world. While pods are pending, nothing is
+	// evaluated: no transition.
+	f.change("lab", "services", bus.Updated, typo)
+	time.Sleep(1500 * time.Millisecond)
+	if got := e.HealthOf("lab", "services", "uid-typo"); got != nil {
+		t.Errorf("typo's health while pods are pending: %+v, want none yet", got)
+	}
+	f.mu.Lock()
+	for i, k := range f.status["lab"].Kinds {
+		if k.Resource == "pods" {
+			f.status["lab"].Kinds[i] = collector.KindStatus{Resource: "pods", Mode: collector.ModeWatch, Synced: true}
+		}
+	}
+	f.mu.Unlock()
+	eventually(t, "the world to settle", func() bool { return e.HealthOf("lab", "services", "uid-typo") != nil })
+
+	if got := e.HealthOf("lab", "services", "uid-typo"); got.State != Degraded {
+		t.Errorf("typo after the restart: %+v, want degraded", got)
+	}
+	signals, _ := readSignals(t, e, "lab", nil)
+	var continued bool
+	for _, s := range signals {
+		if s.ID == id {
+			continued = s.State == Open && s.FirstSeen.Equal(first)
+		}
+	}
+	if !continued {
+		t.Errorf("typo's signal didn't continue from %v: %+v", first, signals)
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, ev := range published {
+		if hc, ok := ev.(bus.HealthChanged); ok && hc.UID == "uid-typo" {
+			t.Errorf("typo's health flipped: %+v", hc)
+		}
+		if sr, ok := ev.(bus.SignalResolved); ok && sr.ID == id {
+			t.Errorf("typo's signal was closed: %+v", sr)
+		}
+	}
+}
+

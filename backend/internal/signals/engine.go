@@ -384,6 +384,7 @@ func (e *Engine) live(cluster string) *liveWorld {
 		return nil
 	}
 	l = &liveWorld{w: newWorld(cluster, e.reg, e.now()), shared: &clusterHealth{}}
+	l.w.settling, l.w.settleBy = true, e.now().Add(settleWithin)
 	l.shared.changed = l.w.published
 	e.health.Store(cluster, l.shared)
 	e.clusters[cluster] = l
@@ -459,12 +460,21 @@ func (e *Engine) sync(cluster string, l *liveWorld) {
 			complete = false
 		}
 	}
-	l.complete, l.partial = complete, partial
-	l.shared.complete.Store(complete)
 	if complete && l.w.completeAt.IsZero() {
 		l.w.completeAt = e.now()
 	}
+	// Settled before it's said to be complete, so a reader never sees the
+	// health it had before it could see everything.
+	if now := e.now(); complete || !now.Before(l.w.settleBy) {
+		l.w.settle(now)
+	}
+	l.complete, l.partial = complete, partial
+	l.shared.complete.Store(complete)
 }
+
+// settleWithin is how long a live world waits for every kind before it
+// evaluates what it has: pods read per namespace, say, never all arrive.
+const settleWithin = 30 * time.Second
 
 func codeOf(k collector.KindStatus) string {
 	if k.Mode == collector.ModeNotInstalled {
