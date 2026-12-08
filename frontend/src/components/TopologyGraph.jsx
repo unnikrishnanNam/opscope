@@ -28,15 +28,19 @@ const DRAG = 4; // px a press must move before it pans instead of clicking
 //
 // Drag or scroll to pan; zoom with ⌘/Ctrl and the wheel, a pinch, the
 // buttons, or + and −. Arrow keys move along edges, Enter opens a card.
-export default function TopologyGraph({ view, focus, selected, onSelect, label, inset = 0, fitKey, empty = "Nothing to show.", ref }) {
+export default function TopologyGraph({ view, focus, selected, onSelect, label, inset = 0, fitKey, empty = "Nothing to show.", keepPlaces = false, ref }) {
   const hintId = useId();
   const viewportRef = useRef(null);
   const canvasRef = useRef(null);
   const cards = useRef(new Map());
 
-  // Cards keep their order from one refresh to the next.
+  // Cards keep their order from one refresh to the next, and with
+  // keepPlaces their places too.
   const previous = useRef(null);
-  const placed = useMemo(() => layout(view, { previous: previous.current?.order }), [view]);
+  const placed = useMemo(
+    () => layout(view, { previous: previous.current?.order, keep: keepPlaces ? previous.current : null }),
+    [view, keepPlaces],
+  );
   useEffect(() => {
     previous.current = placed;
   }, [placed]);

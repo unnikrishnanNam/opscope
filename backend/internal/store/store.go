@@ -78,6 +78,11 @@ type Store interface {
 	// completely: when its history began, or later where retention has
 	// removed rows. ErrNotFound for a cluster the store has never seen.
 	CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error)
+	// MarkComplete says the cluster's history is whole from at on, for
+	// every class: CompleteSince is at least at. The ledger calls it when a
+	// new history's first lists are all recorded; before that, what was
+	// already in the cluster is only partly there.
+	MarkComplete(ctx context.Context, cluster string, at time.Time) error
 	// Pin keeps a version through retention (a workload's last known
 	// good), or lets it go again.
 	Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error

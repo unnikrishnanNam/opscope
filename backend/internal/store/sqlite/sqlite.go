@@ -703,6 +703,20 @@ func (s *DB) CompleteSince(ctx context.Context, cluster string) (map[string]time
 	return out, rows.Err()
 }
 
+// MarkComplete raises CompleteSince to at least at, for every class.
+func (s *DB) MarkComplete(ctx context.Context, cluster string, at time.Time) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	for _, class := range []string{store.ClassChanges, store.ClassPods, store.ClassHealth} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO complete (cluster, class, since) VALUES (?, ?, ?)
+			ON CONFLICT (cluster, class) DO UPDATE SET since = max(since, excluded.since)`, cluster, class, ms(at)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Pin keeps a version through retention, or lets it go.
 func (s *DB) Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error {
 	if err := s.check(); err != nil {

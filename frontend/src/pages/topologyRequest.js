@@ -1,11 +1,18 @@
+import { atParam, parseAt } from "./scrubberRequest.js";
+
 // What the Topology page asks for, from its URL (see Topology.jsx):
 //
-//   topologyRequest(params) → { mode, path, namespace, object, q, depth, key }
+//   topologyRequest(params) → { mode, path, fitPath, namespace, object, q, depth, at, key }
 //
-//   mode   "namespace", "object", "search", or "pick" (no namespace: the list)
-//   path   the graph endpoint under /clusters/{id}, or null for "pick"
-//   key    what the view is about, without the depth: a new one starts it
-//          afresh (no selection), a new depth keeps it
+//   mode     "namespace", "object", "search", or "pick" (no namespace: the list)
+//   path     the graph endpoint under /clusters/{id}, or null for "pick";
+//            with ?at=, at that moment (the time machine)
+//   fitPath  the path without the moment: the map is fitted on screen again
+//            when it changes, and not when only the moment does
+//   at       the moment, in milliseconds, or null for now
+//   key      what the view is about, without the depth or the moment: a new
+//            one starts it afresh (no selection), a new depth or moment
+//            keeps it
 
 // The kinds the graph holds, for live updates: a change to any of them
 // (in the page's namespace) loads the map again.
@@ -33,6 +40,13 @@ export const GRAPH_KINDS = [
 ];
 
 export function topologyRequest(params) {
+  const r = request(params);
+  const at = r.mode === "pick" ? null : parseAt(params.get("at"));
+  const path = r.path && at !== null ? `${r.path}&at=${encodeURIComponent(atParam(at))}` : r.path;
+  return { ...r, path, fitPath: r.path, at };
+}
+
+function request(params) {
   const namespace = params.get("ns") ?? "";
   const q = params.get("q")?.trim();
   const object = parseObject(params.get("object"));

@@ -26,6 +26,11 @@ import { pluralKind } from "./kinds.js";
 // before keep their order in their column: a refresh that adds a pod doesn't
 // shuffle the rest.
 //
+// Given the whole previous layout as `keep`, they keep their places too
+// (the time machine, stepping from one moment to the next): its columns
+// stay, empty or not, and its cards are held to their rows; new cards fit in
+// around them, and cards that went leave their rows empty.
+//
 // It's G4's layout (feature/topology, 2026-10), without the cluster view's
 // boxes, grid and strip: v1.5 maps a namespace or one object's
 // neighbourhood.
@@ -65,7 +70,7 @@ const CONFIG = COLUMNS.findIndex((c) => c.key === "config");
 // Within a column, kinds are kept in the order listed above to start with.
 const resourceOrder = new Map(COLUMNS.flatMap((c) => c.resources.map((r, i) => [r, i])));
 
-export function layout(view, { previous } = {}) {
+export function layout(view, { previous, keep } = {}) {
   const nodes = [...view.nodes].sort((a, b) => compare(a.id, b.id));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const edges = view.edges
@@ -78,7 +83,8 @@ export function layout(view, { previous } = {}) {
     edges.filter((e) => e.kind === "owns" && byId.get(e.from).resource === "cronjobs").map((e) => e.to),
   );
   const column = (n) => (n.resource === "jobs" && cronRuns.has(n.id) ? RUNS : (columnOf.get(n.resource) ?? CONFIG));
-  const used = [...new Set(nodes.map(column))].sort((a, b) => a - b);
+  const kept = new Set((keep?.columns ?? []).map((c) => COLUMNS.findIndex((x) => x.key === c.key)).filter((c) => c >= 0));
+  const used = [...new Set([...nodes.map(column), ...kept])].sort((a, b) => a - b);
   const rankOf = new Map(used.map((c, r) => [c, r]));
 
   // Items are what a column holds: cards, and lanes for edges passing through.
@@ -134,8 +140,13 @@ export function layout(view, { previous } = {}) {
   for (const layer of layers) layer.sort((a, b) => startCompare(items.get(a), items.get(b), prev));
   const { order, crossings: crossed } = orderLayers(layers, items, prev);
 
-  // 4. Rows.
-  const y = placeRows(order, items);
+  // 4. Rows. With keep, a card from the previous layout wants its old row.
+  const anchors = new Map();
+  for (const n of nodes) {
+    const old = keep?.nodes?.[n.id];
+    if (old && COLUMNS[used[items.get(n.id).rank]].key === keep.columns?.[old.rank]?.key) anchors.set(n.id, old.y + NODE_H / 2);
+  }
+  const y = placeRows(order, items, anchors);
 
   // Coordinates: columns side by side, cards below the headings.
   let top = Infinity;
@@ -145,7 +156,10 @@ export function layout(view, { previous } = {}) {
     bottom = Math.max(bottom, y.get(item.id) + item.h / 2);
   }
   if (items.size === 0) top = bottom = 0;
-  const shift = HEADER_H - top;
+  // Anchored cards are already where they were: only something new above
+  // them all moves everything down.
+  const shift = anchors.size ? Math.max(0, HEADER_H - top) : HEADER_H - top;
+  if (anchors.size) top = Math.min(top, HEADER_H);
   const x = (rank) => rank * (NODE_W + COL_GAP);
   for (const item of items.values()) {
     item.x = x(item.rank);
@@ -322,13 +336,19 @@ function inversions(values, size) {
 // average middle of what it connects to, as close as it can get while
 // keeping its order and its distance from its neighbours (a least-squares
 // fit, solved exactly by isotonic regression).
-function placeRows(layers, items) {
+//
+// anchors are rows cards want to keep (layout's keep): they pull far harder
+// than what a card connects to, so an anchored card stays put unless a new
+// one has to fit in next to it.
+const ANCHOR_WEIGHT = 1e6;
+
+function placeRows(layers, items, anchors = new Map()) {
   const y = new Map();
   const seps = layers.map((layer) => layer.map((id, i) => (i === 0 ? 0 : separation(items.get(layer[i - 1]), items.get(id)))));
   layers.forEach((layer, rank) => {
-    let offset = 0;
+    let offset = anchors.size ? Math.min(...layer.filter((id) => anchors.has(id)).map((id) => anchors.get(id)), HEADER_H + NODE_H / 2) : 0;
     layer.forEach((id, i) => {
-      offset += seps[rank][i];
+      offset = Math.max(offset + seps[rank][i], anchors.get(id) ?? -Infinity);
       y.set(id, offset);
     });
   });
@@ -339,12 +359,13 @@ function placeRows(layers, items) {
       const rank = rightward ? k : layers.length - 1 - k;
       const layer = layers[rank];
       const wanted = layer.map((id) => {
+        if (anchors.has(id)) return anchors.get(id);
         const item = items.get(id);
         const near = [...item.left, ...item.right];
         return near.length ? near.reduce((sum, n) => sum + y.get(n), 0) / near.length : y.get(id);
       });
-      // Lanes weigh more, so long edges run straight.
-      const weights = layer.map((id) => (items.get(id).lane ? 2 : 1));
+      // Lanes weigh more, so long edges run straight; anchored cards most.
+      const weights = layer.map((id) => (anchors.has(id) ? ANCHOR_WEIGHT : items.get(id).lane ? 2 : 1));
       const placed = fit(wanted, seps[rank], weights);
       layer.forEach((id, i) => y.set(id, placed[i]));
     }

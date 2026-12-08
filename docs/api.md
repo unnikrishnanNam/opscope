@@ -413,8 +413,17 @@ filters don't apply). It's read from the health history, and an object stops cou
 deleted.
 
 ```json
-"health": [{ "from": "2026-12-05T10:30:00Z", "failing": 2, "degraded": 1 }]
+"health": [{ "from": "2026-12-05T10:30:00Z", "failing": 2, "degraded": 1 }],
+"moments": ["2026-12-05T10:41:12.004Z", "2026-12-05T10:43:00.518Z"],
+"completeSince": "2026-11-30T08:01:02.310Z"
 ```
+
+It also adds `moments`: every moment in the range at which something in the namespace changed (a
+change, a health transition, either end of a gap), oldest first. Between two of them the cluster's
+state as history keeps it is the same, so the Topology page's scrubber snaps to them. Only the newest
+5,000 are listed; `momentsCut` is `true` when there were more. `completeSince` is the oldest moment
+`?at=` can rebuild: when history's first lists were all recorded, and no older than retention keeps
+whole.
 
 ### `GET /api/clusters/{id}/changes/{change}`
 

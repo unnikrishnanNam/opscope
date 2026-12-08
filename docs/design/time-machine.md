@@ -30,8 +30,8 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-08):** M3 done: the graph endpoints answer for any covered moment, two moments
-can be compared, and the timeline has a health strip. M4 is next.
+**Status (2026-12-08):** M4 done: the Topology page has the scrubber, by mouse, keyboard and screen
+reader. M5 is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -217,7 +217,17 @@ can be compared, and the timeline has a health strip. M4 is next.
 - **Scrubbing doesn't rebuild on every pixel.** The scrubber snaps to moments where something
   changed: a change, a health transition, a gap's edge. Those moments repeat as people drag back
   and forth, so the cache is keyed by the moment itself (the plan's "newest change at or before T"
-  would need a query per drag to find the key).
+  would need a query per drag to find the key). The timeline lists the moments (`moments`, with
+  `?health=1`, M4), and a time snaps to the latest moment at or before it: the state there is the
+  state at the time, so nothing between is skipped. Snapping to changes alone would skip health
+  changes with no change behind them, a pod starting to crash, which is often the moment that
+  matters.
+- **History is whole once its first lists are in** (found in M4). A new history begins when the
+  ledger starts, but what was already in the cluster is recorded as each kind's first list
+  arrives, which on a cluster that's just starting can take a minute. Until then a moment shows
+  part of the cluster, or none of it. The ledger now marks the history whole (`MarkComplete`) once
+  every kind it records has its first list, and the time machine starts there
+  (`completeSince`).
 - **Targets, kept after M1's measurements:**
 
   | Target | Proposed | Measured |
@@ -466,15 +476,17 @@ Goal: everything the pages need, documented.
 
 Goal: the Topology page shows any covered moment, by mouse, keyboard and screen reader.
 
-- [ ] `/kit`: the scrubber, the health strip, change markers by actor, hatched gaps, the handle, in
+- [x] `/kit`: the scrubber, the health strip, change markers by actor, hatched gaps, the handle, in
       both themes, at 375 px and wide
-- [ ] Topology: the scrubber under the header, `?at=` in the URL, live paused with the "Showing …"
-      bar, "Back to now"; snapping to moments where something changed
-- [ ] Cards that exist across moments stay put; reduced motion respected
-- [ ] The slider's keys and `aria-valuetext`; palette "Topology at…" and "Back to now"
-- [ ] The Topology page and its scrubber load as their own chunk, so the main bundle stops growing
+- [~] Topology: the scrubber under the header, `?at=` in the URL, live paused with the "Showing …"
+      bar, "Back to now"; snapping to moments where something changed (the moments come from the
+      timeline, and history now says when it became whole; see notes)
+- [~] Cards that exist across moments stay put (with `keep` in the layout; see notes for when they
+      move); reduced motion respected
+- [x] The slider's keys and `aria-valuetext`; palette "Topology at a moment…" and "Back to now"
+- [x] The Topology page and its scrubber load as their own chunk, so the main bundle stops growing
       (the build already warns at 500 kB)
-- [ ] Browser: light and dark, keyboard only, the accessibility tree, 375 px and wide, two
+- [x] Browser: light and dark, keyboard only, the accessibility tree, 375 px and wide, two
       clusters connected, with the store off
 
 ## Phase M5: Compare two moments
@@ -781,3 +793,83 @@ Goal: v1.8.0 is ready to tag.
   - `sqlite`: the upgrade test also undoes migration 004 and checks the namespaces it fills.
 - **Checks:** `go vet` (also for Linux), `gofmt`, `go test ./...`, `go test -race` for signals,
   server, changes and graph.
+
+### M4: Scrubber (2026-12-08)
+
+- **The scrubber** (`components/Scrubber.jsx`) sits under the Topology page's header, for a
+  namespace's map, an object's, or a search, whenever there's a history store.
+  - It draws changes as bars coloured by actor class, and a health strip under them, red while
+    something is failing and amber while degraded. Gaps are hatched, and the time before history
+    was whole is greyed out.
+  - Its range is 1h, 6h, 24h, 7d or everything kept (`?range=`, 24h unless named).
+  - The handle is a slider: ← and → step to the previous and next moment, Shift with them one
+    bucket, Home the oldest moment, End now. Its `aria-valuetext` says the moment and the health
+    then ("18:32:18, 36 minutes ago; 1 degraded").
+  - Dragging snaps to the latest moment at or before the pointer; the right end is now. Each
+    moment replaces the URL's `?at=`, so scrubbing doesn't fill the browser's history.
+  - In the past, the handle turns Signal orange, the moment is said in words, and "Back to now"
+    appears. At now it's neutral.
+- **The page at a moment** keeps the map up while the next moment loads (`useApi`'s new
+  `keepKey`; an error for the new moment drops the old map rather than leaving it up as if it were
+  the answer).
+  - Live updates pause: a moment in the past doesn't change.
+  - A bar says which moment is shown, with "Back to now". A moment inside a gap says Opscope
+    wasn't watching. Pods not kept that far back are said.
+  - A moment history can't give says why: history doesn't go back that far, with "Go to the
+    oldest moment"; no history store, with "Show it now"; a moment that hasn't happened.
+  - The map's own "can't read" note leaves out the history reasons (`not_recorded`, `not_kept`),
+    and a group of pods with no status text at all shows none rather than "2 Unknown".
+- **Palette:** "Topology at a moment…" focuses the handle; "Back to now" when the map is in the
+  past.
+- **The bundle:** the Topology page loads as its own chunk (53 kB, 18 kB gzipped). The main bundle
+  is 468 kB, and the build no longer warns.
+- **Added to M3's API:** the timeline with `?health=1` lists `moments` (changes, transitions and
+  gap edges in the range, the newest 5,000) and `completeSince`. The bar needs to know where
+  something happened and where it can start; `changes.Moments` reads both from the store.
+- **Found: the start of a history wasn't whole.** `tm`'s history began at 17:52:01.61, but the
+  first versions of what was already there were written over the next minute, up to 17:53:00, as
+  the collector's first lists came in (the cluster was just set up). So the first moments showed
+  part of the namespace or none of it.
+  - The ledger now calls `Store.MarkComplete` once every kind it records has its first list (or
+    is settled as one that can't be cached), and `CompleteSince` is at least that.
+  - The scrubber starts there, and a moment before it is the "doesn't go back that far" answer.
+  - Checked by adding the same kind cluster again as `tm2` (a new history). Its 204 first
+    versions were written between 13:33:01.003 and .013, and it was marked whole at .014. Its
+    first moment is the whole namespace. (At first I read that 12 ms as the mark coming too early;
+    it wasn't: the ledger waits for namespaces before it starts, so by then the first lists were
+    in.)
+  - A database from before this has no mark, so its first minute can still be partial: `tm`'s is.
+- **Found: a moment at a gap's very end was said to be uncertain.** At a gap's end the ledger has
+  reconciled what it missed, so the state is whole. "Inside a gap" is now strictly between its
+  ends. Dragging into a gap snaps to its start, the last moment before it, so the bar never lands
+  on an uncertain moment by itself; a link with `?at=` inside one still says so.
+- **Cards that stay put.** Stepping from moment to moment first moved most cards by 10–50 px:
+  - every column's rows recentre around their connections
+  - a column that appears, like ReplicaSets during a rollout, shifts the columns to its right
+
+  `layout` gains `keep`: the previous layout's columns stay, empty or not, and its cards are held
+  to their rows; new cards fit in around them. The Topology page asks for it at a moment in the
+  past; the live map closes up as before.
+  - Stepping back and forth across `changes.sh`'s rollouts on the kind cluster now moves no card,
+    except where a new card has to fit between two (two ReplicaSets moved 1 px).
+  - A column seen for the first time still pushes those to its right, once.
+  - Positions don't animate. Edges are drawn from the positions, and moving cards with edges that
+    jump would be worse. Reduced motion is the global rule in `base.css`.
+- **Checked in the browser** on the kind cluster:
+  - light and dark themes, wide and at 375 px (no sideways scroll; the list takes over there)
+  - keyboard only: the handle's keys, the palette's two commands, focus staying on the handle
+  - the accessibility tree; the range buttons now say "the last hour", not "1h"
+  - dragging
+  - an object's map and a search at a moment
+  - a moment before history, and `OPSCOPE_STORE=off` (no scrubber, and a link with `?at=` says
+    there's no history)
+  - two clusters: `tm2`'s history is its own, and a moment from yesterday there is "doesn't go
+    back that far"
+- **Tests:**
+  - frontend: `scrubberRequest.test.js` (the URL, snapping, stepping, words), a moment in
+    `topologyRequest.test.js`, `layout.test.js`'s two `keep` cases, and `view.test.js` (no status,
+    the history reasons).
+  - Go: `TestMoments`, the timeline's `moments` and `completeSince`,
+    `TestLedgerMarksHistoryWholeAfterTheFirstLists` and `MarkComplete` in the conformance suite.
+    `TestMoment` adds a gap's edges.
+- **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests and build.

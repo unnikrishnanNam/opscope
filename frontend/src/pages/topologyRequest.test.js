@@ -43,3 +43,21 @@ describe("topologyRequest", () => {
     expect(parseObject("nonsense")).toBeNull();
   });
 });
+
+describe("a moment in the past", () => {
+  it("goes into the path, not the key or what's fitted", () => {
+    const now = topologyRequest(new URLSearchParams("ns=shop"));
+    const then = topologyRequest(new URLSearchParams("ns=shop&at=2026-12-07T14:02:00.000Z"));
+    expect(then.path).toBe("/graph/subgraph?namespace=shop&at=2026-12-07T14%3A02%3A00.000Z");
+    expect(then.fitPath).toBe(now.path);
+    expect(then.key).toBe(now.key);
+    expect(then.at).toBe(Date.UTC(2026, 11, 7, 14, 2));
+    expect(now.at).toBeNull();
+  });
+  it("applies to an object and a search, and not to the namespace list", () => {
+    const at = "&at=2026-12-07T14:02:00.000Z";
+    expect(topologyRequest(new URLSearchParams("object=deployments/shop/api" + at)).path).toMatch(/&depth=2&at=2026/);
+    expect(topologyRequest(new URLSearchParams("ns=shop&q=pods using x" + at)).path).toMatch(/&namespace=shop&at=2026/);
+    expect(topologyRequest(new URLSearchParams(at.slice(1))).at).toBeNull();
+  });
+});

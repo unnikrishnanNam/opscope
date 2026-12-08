@@ -1,5 +1,7 @@
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
+import Scrubber from "../components/Scrubber.jsx";
 import TopologyView from "../components/TopologyView.jsx";
+import { scrubberTimelineSample } from "./changeSamples.js";
 import { gapsAnswer, largeAnswer, shopAnswer } from "./topologySamples.js";
 
 // The topology map on /kit, on sample graphs, before any page uses it.
@@ -60,7 +62,40 @@ function Empty() {
   );
 }
 
+// ScrubberAt is the time machine's bar, starting at a moment (null: now).
+// Its moment and range are its own here; on the page they're in the URL.
+function ScrubberAt({ start, width }) {
+  const timeline = useMemo(() => scrubberTimelineSample(), []);
+  const [at, setAt] = useState(start === "past" ? Date.parse(timeline.buckets[33].from) + 10 * 60_000 : null);
+  const [range, setRange] = useState("24h");
+  const id = useId();
+  return (
+    <div style={{ maxWidth: width }}>
+      <Scrubber timeline={timeline} at={at} onChange={setAt} range={range} onRange={setRange} subject="shop" handleId={`${id}-handle`} />
+    </div>
+  );
+}
+
 export const topologySections = [
+  {
+    id: "scrubber-now",
+    title: "Time machine: now",
+    about:
+      "The bar under the Topology page's header. Changes by who made them, a health strip under them (red while something is failing, amber while degraded), and the time Opscope wasn't watching, hatched. The handle rests at now. Drag it, or focus it and use ← and → to step from one change to the next.",
+    render: () => <ScrubberAt start="now" />,
+  },
+  {
+    id: "scrubber-past",
+    title: "Time machine: in the past",
+    about: "The handle at a moment in the past turns orange, the moment is said in words, and Back to now appears. End also comes back to now.",
+    render: () => <ScrubberAt start="past" />,
+  },
+  {
+    id: "scrubber-narrow",
+    title: "Time machine at 375 px",
+    about: "On a phone the moment goes under the range, and the hint is left out.",
+    render: () => <ScrubberAt start="past" width={343} />,
+  },
   {
     id: "topology-map",
     title: "Topology map",

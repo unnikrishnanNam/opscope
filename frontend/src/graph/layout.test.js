@@ -227,3 +227,43 @@ describe("layout", () => {
     expect(layout({ nodes: [], edges: [] })).toMatchObject({ width: 0, columns: [], nodes: {}, edges: [] });
   });
 });
+
+describe("layout with keep: one moment and the next", () => {
+  it("leaves cards that stay where they were, and keeps the columns", () => {
+    const first = layout(shop);
+    // A moment later: a ConfigMap is gone, a Secret is new, and the
+    // Gateway API objects are gone, emptying three columns.
+    const gone = new Set(["configmaps/shop/settings", "gatewayclasses/nginx", "gateways/infra/main"]);
+    const next = {
+      nodes: [...shop.nodes.filter((n) => !gone.has(n.id) && n.resource !== "httproutes"), node("secrets/shop/new-key")],
+      edges: [
+        ...shop.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to) && !e.from.startsWith("httproutes") && !e.to.startsWith("httproutes")),
+        edge("pods:deployments/shop/web", "secrets/shop/new-key"),
+      ],
+    };
+    const kept = layout(next, { previous: first.order, keep: first });
+    expect(kept.columns.map((c) => c.key)).toEqual(first.columns.map((c) => c.key));
+    for (const id of Object.keys(kept.nodes)) {
+      if (!first.nodes[id]) continue;
+      expect([kept.nodes[id].x, kept.nodes[id].y], id).toEqual([first.nodes[id].x, first.nodes[id].y]);
+    }
+    // Without keep, the same view closes up: columns go, cards move.
+    const fresh = layout(next, { previous: first.order });
+    expect(fresh.columns.length).toBeLessThan(first.columns.length);
+  });
+
+  it("still never overlaps cards", () => {
+    const first = layout(shop);
+    const more = {
+      nodes: [...shop.nodes, ...Array.from({ length: 6 }, (_, i) => node(`configmaps/shop/more-${i}`))],
+      edges: [...shop.edges, ...Array.from({ length: 6 }, (_, i) => edge("pods:deployments/shop/web", `configmaps/shop/more-${i}`))],
+    };
+    const result = layout(more, { previous: first.order, keep: first });
+    for (let rank = 0; rank < result.columns.length; rank++) {
+      const column = columnOrder(result, rank).map((id) => result.nodes[id]);
+      for (let i = 1; i < column.length; i++) {
+        expect(column[i].y - column[i - 1].y).toBeGreaterThanOrEqual(NODE_H + 16);
+      }
+    }
+  });
+});

@@ -91,8 +91,10 @@ func (s *States) Moment(ctx context.Context, cluster string, at time.Time) (grap
 		return m, err
 	}
 	for _, g := range gaps {
-		// A gap whose ends are the same moment (a relist) hides nothing.
-		if g.To.After(g.From) && !at.Before(g.From) && !at.After(g.To) {
+		// Strictly inside: at its start Opscope was still watching, and at
+		// its end what it missed was recorded (the reconcile). A gap whose
+		// ends are the same moment (a relist) hides nothing.
+		if at.After(g.From) && at.Before(g.To) {
 			m.Uncertain = &graph.Uncertain{From: g.From, To: g.To, Reason: g.Reason}
 			break
 		}

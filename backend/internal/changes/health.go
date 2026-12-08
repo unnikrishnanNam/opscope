@@ -148,3 +148,64 @@ func count(failing, degraded int, state string, by int) (int, int) {
 	}
 	return failing, degraded
 }
+
+// MaxMoments is the most moments Moments lists: the newest ones.
+const MaxMoments = 5000
+
+// Moments lists the moments from from to until at which something in
+// namespace ("" for every one) changed, oldest first: changes, health
+// transitions, and the ends of gaps. Between two of them the cluster's
+// state as history keeps it is the same, so the time machine's scrubber
+// snaps to them (docs/design/time-machine.md, M4). cut is set when there
+// were more than MaxMoments and only the newest are listed.
+func Moments(ctx context.Context, s store.Store, cluster, namespace string, from, until time.Time) (moments []time.Time, cut bool, err error) {
+	seen := map[int64]bool{}
+	add := func(t time.Time) {
+		if !t.Before(from) && !t.After(until) {
+			seen[t.UnixMilli()] = true
+		}
+	}
+	ts, err := s.Transitions(ctx, store.TransitionQuery{Cluster: cluster, Namespace: namespace, Since: from, Until: until, Limit: transitionsLimit})
+	if err != nil {
+		return nil, false, err
+	}
+	for _, t := range ts {
+		add(t.At)
+	}
+	cq := store.ChangeQuery{Cluster: cluster, Namespace: namespace, Since: from, Until: until, Limit: store.MaxLimit}
+	for read := 0; read < MaxMoments; {
+		page, err := s.Changes(ctx, cq)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, c := range page.Items {
+			add(c.Seen)
+		}
+		read += len(page.Items)
+		if page.Next == "" {
+			break
+		}
+		cq.Cursor = page.Next
+	}
+	gaps, err := s.Gaps(ctx, cluster, from, until)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, g := range gaps {
+		add(g.From)
+		add(g.To)
+	}
+	ms := make([]int64, 0, len(seen))
+	for m := range seen {
+		ms = append(ms, m)
+	}
+	slices.Sort(ms)
+	if len(ms) > MaxMoments {
+		ms, cut = ms[len(ms)-MaxMoments:], true
+	}
+	moments = make([]time.Time, len(ms))
+	for i, m := range ms {
+		moments[i] = time.UnixMilli(m).UTC()
+	}
+	return moments, cut, nil
+}

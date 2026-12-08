@@ -138,7 +138,10 @@ export function shape(answer, { expanded = new Set() } = {}) {
 }
 
 // statusSummary sums up a group's statuses: "3 Running", "2 Running, 1 Pending".
+// Pods with no status at all (a map of the past: history doesn't keep
+// status) sum up to nothing.
 export function statusSummary(pods) {
+  if (pods.every((p) => !p.status)) return "";
   const counts = new Map();
   for (const p of pods) {
     const s = p.status || "Unknown";
@@ -153,9 +156,12 @@ export function statusSummary(pods) {
 // cardKind is what a card says it is: its kind, or for a group "3 pods".
 // unreadable is the kinds a map should say it couldn't read: those the
 // cluster has but Opscope isn't allowed to list. A kind the cluster doesn't
-// have (Gateway API) has nothing to read, so it isn't a gap.
+// have (Gateway API) has nothing to read, so it isn't a gap; nor are the
+// kinds a map of the past leaves out because history doesn't keep them
+// (not_recorded, not_kept): the Topology page says so itself.
+const NOT_GAPS = new Set(["not_installed", "not_recorded", "not_kept"]);
 export function unreadable(partial) {
-  return (partial ?? []).filter((p) => p.code !== "not_installed");
+  return (partial ?? []).filter((p) => !NOT_GAPS.has(p.code));
 }
 
 // pageOf is where a card's object can be read in full: its own page, or for

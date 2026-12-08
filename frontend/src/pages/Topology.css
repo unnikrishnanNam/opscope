@@ -176,3 +176,27 @@
 .topology-open-ns .button {
   margin-top: calc(var(--text-sm) * 1.5 + var(--space-1));
 }
+
+/* The map at a moment in the past: which one, and the way back to now. */
+.topology-past {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--signal);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.topology-past-icon {
+  color: var(--signal);
+  flex: none;
+}
+
+.topology-past-text {
+  flex: 1;
+  min-width: 12rem;
+}

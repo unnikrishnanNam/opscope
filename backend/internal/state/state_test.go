@@ -277,6 +277,11 @@ func TestMoment(t *testing.T) {
 	if m, _ := st.Moment(ctx, "c1", t0.Add(3*time.Hour)); m.Uncertain != nil {
 		t.Errorf("at a relist, which hides nothing: %+v", m.Uncertain)
 	}
+	for _, edge := range []time.Duration{time.Hour, 2 * time.Hour} {
+		if m, _ := st.Moment(ctx, "c1", t0.Add(edge)); m.Uncertain != nil {
+			t.Errorf("at a gap's edge, %v: %+v", edge, m.Uncertain)
+		}
+	}
 	// After retention, pods are kept for less time than the rest.
 	if _, err := db.Retain(ctx, store.DefaultPolicy, t0.Add(30*24*time.Hour)); err != nil {
 		t.Fatal(err)

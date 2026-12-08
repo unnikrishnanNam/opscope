@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -148,6 +149,19 @@ func TestTimelineHealth(t *testing.T) {
 	rec := get(h, path+"&health=1")
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	// The moments: shop's changes in the range (10:00, 10:20, 10:30, and
+	// the rollout's pods) and p9's transitions.
+	for _, m := range []int{5, 7, 30} {
+		if !slices.ContainsFunc(out.Moments, func(t time.Time) bool { return t.Equal(at(m)) }) {
+			t.Errorf("moment %d missing from %v", m, out.Moments)
+		}
+	}
+	if !slices.IsSortedFunc(out.Moments, func(a, b time.Time) int { return a.Compare(b) }) {
+		t.Errorf("moments out of order: %v", out.Moments)
+	}
+	if !out.CompleteSince.Equal(out.HistorySince) {
+		t.Errorf("completeSince %v, want when history began, %v", out.CompleteSince, out.HistorySince)
 	}
 	if len(out.Health) != len(out.Buckets) {
 		t.Fatalf("%d health buckets for %d buckets", len(out.Health), len(out.Buckets))

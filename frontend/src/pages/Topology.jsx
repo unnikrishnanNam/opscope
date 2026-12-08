@@ -1,21 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useSearchParams } from "react-router";
 import { useApi } from "../api.js";
+import { useCommands } from "../commands/registry.jsx";
 import Button from "../components/Button.jsx";
 import { Callout, EmptyState } from "../components/Callout.jsx";
 import { Field, TextInput } from "../components/Field.jsx";
 import { Skeleton } from "../components/Loading.jsx";
 import { PageHeader } from "../components/PageHeader.jsx";
+import Scrubber from "../components/Scrubber.jsx";
 import { SegmentedControl } from "../components/Toggle.jsx";
 import TopologyView from "../components/TopologyView.jsx";
-import { CloseIcon, NamespaceIcon, SearchIcon, TopologyIcon } from "../components/icons.jsx";
+import { ChangesIcon, CloseIcon, NamespaceIcon, SearchIcon, TopologyIcon } from "../components/icons.jsx";
 import { countOf, kindIcon, kindName } from "../graph/kinds.js";
 import { typedNamespace } from "../namespaces.js";
+import { momentText, scrubRange, timelinePathFor, withAt } from "./scrubberRequest.js";
 import { GRAPH_KINDS, topologyRequest } from "./topologyRequest.js";
 import "./Topology.css";
 
 // Without live updates (see live.js), or for kinds that can't be watched.
 const REFRESH_MS = 10_000;
+
+// The scrubber's handle, which "Topology at a moment…" focuses.
+const HANDLE_ID = "topology-scrubber-handle";
 
 // The Topology page: how objects connect. Three ways in, from the URL:
 //
@@ -23,7 +29,10 @@ const REFRESH_MS = 10_000;
 //   ?object=deployments/shop/api    one object and what's around it (&depth=1–3)
 //   ?q=pods using db-creds          a graph search, from the command palette
 //
-// With none (All namespaces), it lists the namespaces to pick from.
+// With none (All namespaces), it lists the namespaces to pick from. With
+// ?at=, any of the three shows the map as it was at that moment, rebuilt
+// from history, and the time machine's scrubber under the header picks the
+// moment (?range= is how much of history it spans).
 export default function Topology({ page }) {
   const { cluster, reachable } = useOutletContext();
   const [params, setParams] = useSearchParams();
@@ -31,8 +40,57 @@ export default function Topology({ page }) {
   const base = reachable ? `/clusters/${cluster.id}` : null;
   const path = base && request.path && `${base}${request.path}`;
   // Cards carry health from the Signal engine, which changes on its own
-  // (a signal resolving a minute after its cause): "issues" too.
-  const { data, error } = useApi(path, { refreshMs: REFRESH_MS, live: [...GRAPH_KINDS, "issues"] });
+  // (a signal resolving a minute after its cause): "issues" too. A moment
+  // in the past doesn't change, so it's loaded once. From one moment to
+  // the next the map stays up while the next one loads (keepKey).
+  const at = request.at;
+  const { data, error } = useApi(
+    path,
+    at === null ? { refreshMs: REFRESH_MS, live: [...GRAPH_KINDS, "issues"], keepKey: request.key } : { keepKey: request.key },
+  );
+  // The scrubber's timeline: changes, health and moments in the namespace.
+  const range = scrubRange(params);
+  const timeline = useApi(base && request.mode !== "pick" && request.namespace ? timelinePathFor(cluster.id, request.namespace, range) : null, {
+    refreshMs: REFRESH_MS,
+    live: "changes",
+  });
+  const history = timeline.data?.stored ? timeline.data : null;
+  // Scrubbing replaces the history entry rather than adding one a moment.
+  const setAt = (ms) => setParams(withAt(params, ms), { replace: true });
+  const setRange = (value) => {
+    const next = new URLSearchParams(params);
+    next.set("range", value);
+    setParams(next, { replace: true });
+  };
+
+  useCommands(
+    "topology-time",
+    history
+      ? [
+          {
+            id: "topology.at",
+            title: "Topology at a moment…",
+            group: "This page",
+            icon: ChangesIcon,
+            keywords: ["time machine", "history", "past", "rewind", "scrub", "when"],
+            run: () => setTimeout(() => document.getElementById(HANDLE_ID)?.focus(), 0),
+          },
+          ...(at !== null
+            ? [
+                {
+                  id: "topology.now",
+                  title: "Back to now",
+                  group: "This page",
+                  icon: TopologyIcon,
+                  keywords: ["time machine", "live", "present"],
+                  run: () => setAt(null),
+                },
+              ]
+            : []),
+        ]
+      : [],
+    [history !== null, at, params],
+  );
   // The namespace list, when no namespace is picked: object counts from the name index.
   const names = useApi(base && request.mode === "pick" ? `${base}/names` : null, { refreshMs: REFRESH_MS, live: GRAPH_KINDS });
   // Whether a namespace with an empty map exists: a link can name one this cluster doesn't have.
@@ -90,18 +148,33 @@ export default function Topology({ page }) {
         </Scope>
       )}
 
+      {reachable && history && (
+        <Scrubber
+          timeline={history}
+          at={at}
+          onChange={setAt}
+          range={range}
+          onRange={setRange}
+          subject={request.mode === "object" ? request.object.name : request.namespace}
+          handleId={HANDLE_ID}
+        />
+      )}
+
       {!reachable ? null : request.mode === "pick" ? (
         <NamespacePicker names={names} />
       ) : (
-        <MapOf request={request} data={data} error={error} cluster={cluster} path={path} namespaces={namespaces} />
+        <MapOf request={request} data={data} error={error} cluster={cluster} namespaces={namespaces} onAt={setAt} storeOff={timeline.data && !timeline.data.stored} />
       )}
     </section>
   );
 }
 
 // MapOf shows a graph answer, or why there isn't one.
-function MapOf({ request, data, error, cluster, path, namespaces }) {
+function MapOf({ request, data, error, cluster, namespaces, onAt, storeOff }) {
   const answer = useMemo(() => data && { ...data, nodes: data.nodes ?? [], edges: data.edges ?? [] }, [data]);
+  if (error && !data && request.at !== null && (error.status === 409 || error.status === 400)) {
+    return <PastError error={error} storeOff={storeOff} onAt={onAt} />;
+  }
   if (error && !data) {
     if (error.status === 404 && request.mode === "object") {
       return (
@@ -140,6 +213,7 @@ function MapOf({ request, data, error, cluster, path, namespaces }) {
         : `Map of ${request.namespace}`;
   return (
     <>
+      {answer.built === "history" && <PastNotes request={request} answer={answer} onAt={onAt} />}
       {answer.built === "on_request" && (
         <Callout compact>
           This map is read from the cluster when you open it, and again every 10 seconds: Opscope isn't keeping a live copy
@@ -150,11 +224,86 @@ function MapOf({ request, data, error, cluster, path, namespaces }) {
         key={request.key}
         answer={answer}
         clusterId={cluster.id}
-        label={label}
-        fitKey={path}
+        label={request.at === null ? label : `${label}, as it was at ${momentText(request.at)}`}
+        fitKey={request.fitPath}
         level={2}
+        keepPlaces={request.at !== null}
       />
     </>
+  );
+}
+
+// PastNotes says which moment the map shows, with a way back to now, and
+// what it can't show: changes made while Opscope wasn't watching, and kinds
+// history doesn't keep, or no longer keeps that far back.
+function PastNotes({ request, answer, onAt }) {
+  const subject = request.mode === "object" ? request.object.name : request.mode === "search" ? `“${request.q}”` : request.namespace;
+  const notKept = answer.partial?.filter((p) => p.code === "not_kept") ?? [];
+  const u = answer.uncertain;
+  return (
+    <>
+      <div className="topology-past" role="status">
+        <ChangesIcon size={16} className="topology-past-icon" />
+        <span className="topology-past-text">
+          Showing <strong>{subject}</strong> as it was at <strong>{momentText(request.at)}</strong>. Cards show health then;
+          live updates are paused.
+        </span>
+        <Button size="sm" onClick={() => onAt(null)}>
+          Back to now
+        </Button>
+      </div>
+      {u && (
+        <Callout compact tone="warning" title="Opscope wasn't watching then">
+          From {momentText(Date.parse(u.from))} to {momentText(Date.parse(u.to))}. Changes made in that time were recorded
+          when it started watching again, so the map may show some objects as they were before.
+        </Callout>
+      )}
+      {notKept.map((p) => (
+        <Callout compact key={p.resource}>
+          No {p.resource} on this map: {p.reason.replace(/(\d{4}-\d\d-\d\dT[0-9:.]+Z)/, (iso) => momentText(Date.parse(iso)))}.
+        </Callout>
+      ))}
+    </>
+  );
+}
+
+// PastError says why a moment can't be shown: before history began, no
+// history kept at all, or a moment that hasn't happened yet.
+function PastError({ error, storeOff, onAt }) {
+  if (error.code === "before_history" && error.since) {
+    const since = Date.parse(error.since);
+    return (
+      <Callout
+        title="History doesn't go back that far"
+        action={
+          <Button size="sm" onClick={() => onAt(since)}>
+            Go to the oldest moment
+          </Button>
+        }
+      >
+        It goes back to {momentText(since)}.
+      </Callout>
+    );
+  }
+  if (error.code === "no_history" || error.code === "before_history" || storeOff) {
+    return (
+      <Callout
+        title="Opscope keeps no history of this cluster"
+        action={
+          <Button size="sm" onClick={() => onAt(null)}>
+            Show it now
+          </Button>
+        }
+      >
+        So only the map as it is now can be shown. History is kept when Opscope has a history store; the deployment
+        guide says how.
+      </Callout>
+    );
+  }
+  return (
+    <Callout title="That moment hasn't happened yet" action={<Button size="sm" onClick={() => onAt(null)}>Show it now</Button>}>
+      {error.message}
+    </Callout>
   );
 }
 

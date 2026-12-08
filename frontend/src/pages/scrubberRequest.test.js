@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import {
+  atParam,
+  healthAt,
+  momentText,
+  momentsOf,
+  nextMoment,
+  parseAt,
+  previousMoment,
+  scrubRange,
+  snap,
+  timelinePathFor,
+  withAt,
+} from "./scrubberRequest.js";
+
+const t = (m) => Date.UTC(2026, 11, 7, 14, m);
+
+describe("the scrubber's URL", () => {
+  it("reads and writes a moment", () => {
+    expect(parseAt("2026-12-07T14:02:00.000Z")).toBe(t(2));
+    expect(parseAt(null)).toBeNull();
+    expect(parseAt("now")).toBeNull();
+    expect(parseAt("yesterday")).toBeNull();
+    expect(atParam(t(2))).toBe("2026-12-07T14:02:00.000Z");
+    const params = new URLSearchParams("ns=shop&object=deployments/shop/web");
+    expect(withAt(params, t(2)).toString()).toBe("ns=shop&object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z");
+    expect(withAt(withAt(params, t(2)), null).toString()).toBe(params.toString());
+  });
+  it("reads a range, 24 hours unless named", () => {
+    expect(scrubRange(new URLSearchParams("range=7d"))).toBe("7d");
+    expect(scrubRange(new URLSearchParams("range=2y"))).toBe("24h");
+    expect(scrubRange(new URLSearchParams())).toBe("24h");
+  });
+  it("asks for the timeline of a namespace, with health and moments", () => {
+    expect(timelinePathFor("lab", "shop", "6h")).toBe("/clusters/lab/changes/timeline?namespace=shop&since=6h&health=1");
+    expect(timelinePathFor("lab", "", "all")).toBe("/clusters/lab/changes/timeline?health=1");
+  });
+});
+
+describe("moments", () => {
+  const moments = momentsOf({ moments: ["2026-12-07T14:10:00Z", "2026-12-07T14:05:00Z", "2026-12-07T14:20:00Z"] });
+  const from = t(0);
+
+  it("are sorted", () => expect(moments).toEqual([t(5), t(10), t(20)]));
+
+  it("snap to the latest at or before a time", () => {
+    expect(snap(t(12), moments, from)).toBe(t(10));
+    expect(snap(t(10), moments, from)).toBe(t(10));
+    expect(snap(t(25), moments, from)).toBe(t(20));
+    expect(snap(t(3), moments, from)).toBe(from); // nothing before: the range's start
+    expect(snap(t(3), [], from)).toBe(from);
+  });
+
+  it("step back and on", () => {
+    expect(previousMoment(null, moments, from)).toBe(t(20)); // from now
+    expect(previousMoment(t(10), moments, from)).toBe(t(5));
+    expect(previousMoment(t(5), moments, from)).toBe(from);
+    expect(previousMoment(from, moments, from)).toBeUndefined();
+    expect(nextMoment(from, moments)).toBe(t(5));
+    expect(nextMoment(t(10), moments)).toBe(t(20));
+    expect(nextMoment(t(20), moments)).toBeNull(); // then now
+    expect(nextMoment(null, moments)).toBeUndefined();
+  });
+});
+
+describe("words", () => {
+  it("say a moment and how long ago", () => {
+    const now = new Date(2026, 11, 7, 17, 2, 10).getTime();
+    expect(momentText(new Date(2026, 11, 7, 14, 2, 10).getTime(), now)).toBe("14:02:10, 3 hours ago");
+    expect(momentText(now - 30_000, now)).toMatch(/just now$/);
+    expect(momentText(now - 60_000, now)).toMatch(/1 minute ago$/);
+    expect(momentText(new Date(2026, 11, 5, 9, 0, 0).getTime(), now)).toMatch(/Dec.*5.*09:00:00, 2 days ago$|5.*Dec.*09:00:00, 2 days ago$/);
+  });
+  it("find the health strip's bucket", () => {
+    const timeline = { step: 600, health: [{ from: "2026-12-07T14:00:00Z", failing: 1 }, { from: "2026-12-07T14:10:00Z", failing: 2 }] };
+    expect(healthAt(timeline, t(12)).failing).toBe(2);
+    expect(healthAt(timeline, t(9)).failing).toBe(1);
+    expect(healthAt(timeline, t(30))).toBeNull();
+  });
+});

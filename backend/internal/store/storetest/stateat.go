@@ -136,8 +136,16 @@ func completeSince(t *testing.T, s store.Store) {
 	if got, _ := s.CompleteSince(ctx, "c1"); !reflect.DeepEqual(got, want) {
 		t.Errorf("after retention:\n got %v\nwant %v", got, want)
 	}
-	// A cluster whose history is younger than the window is whole since it began.
-	if got, _ := s.CompleteSince(ctx, "young"); !reflect.DeepEqual(got, all(now.Add(-day))) {
+	// MarkComplete raises it, never lowers it.
+	s.MarkComplete(ctx, "young", now.Add(-day+time.Minute))
+	s.MarkComplete(ctx, "young", now.Add(-2*day))
+	if got, _ := s.CompleteSince(ctx, "young"); !reflect.DeepEqual(got, all(now.Add(-day+time.Minute))) {
+		t.Errorf("after MarkComplete: %v", got)
+	}
+	s.MarkComplete(ctx, "young", now.Add(-day))
+	// A cluster whose history is younger than the window is whole since it
+	// began, or since its first lists were recorded.
+	if got, _ := s.CompleteSince(ctx, "young"); !reflect.DeepEqual(got, all(now.Add(-day+time.Minute))) {
 		t.Errorf("young cluster: %v", got)
 	}
 	// A run with an earlier clock, or a longer policy, never moves it back.

@@ -147,13 +147,18 @@ describe("statusSummary", () => {
       "2 Running, 1 Pending, 1 Unknown",
     );
   });
+  it("says nothing for pods with no status at all: a map of the past", () => {
+    expect(statusSummary([{ status: "" }, {}])).toBe("");
+  });
 });
 
 describe("unreadable", () => {
-  it("leaves out kinds the cluster doesn't have", () => {
+  it("leaves out kinds the cluster doesn't have, and those history leaves out", () => {
     const partial = [
       { resource: "gateways", code: "not_installed", reason: "not installed on this cluster" },
       { resource: "secrets", code: "forbidden", reason: "listing across all namespaces isn't allowed" },
+      { resource: "endpointslices", code: "not_recorded", reason: "history doesn't keep them" },
+      { resource: "pods", code: "not_kept", reason: "kept for 3 days" },
     ];
     expect(unreadable(partial).map((p) => p.resource)).toEqual(["secrets"]);
     expect(unreadable(undefined)).toEqual([]);

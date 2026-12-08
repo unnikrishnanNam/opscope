@@ -81,3 +81,39 @@ func TestHealthCounts(t *testing.T) {
 		t.Errorf("a swap at a bucket's start: %+v, want %+v", swap, want)
 	}
 }
+
+func TestMoments(t *testing.T) {
+	ctx := context.Background()
+	s := lkgStore(t, t.TempDir())
+	ref := store.Ref{UID: "p", Resource: "pods", Kind: "Pod", Namespace: "shop", Name: "p"}
+	other := store.Ref{UID: "q", Resource: "pods", Kind: "Pod", Namespace: "blog", Name: "q"}
+	s.Write(ctx, store.Batch{
+		Changes: []store.Change{
+			{ID: "1", Cluster: "c1", Resource: ref, Op: store.OpUpdated, Seen: mins(3)},
+			{ID: "2", Cluster: "c1", Resource: ref, Op: store.OpUpdated, Seen: mins(8)},
+			{ID: "3", Cluster: "c1", Resource: other, Op: store.OpUpdated, Seen: mins(4)},
+			{ID: "4", Cluster: "c1", Resource: ref, Op: store.OpUpdated, Seen: mins(30)}, // after the range
+		},
+		Transitions: []store.Transition{
+			{Cluster: "c1", UID: "p", Namespace: "shop", From: "healthy", To: "failing", At: mins(5)},
+			{Cluster: "c1", UID: "p", Namespace: "shop", From: "failing", To: "healthy", At: mins(8)}, // with a change
+		},
+		Gaps: []store.Gap{{Cluster: "c1", From: mins(10), To: mins(12), Reason: store.GapOpscopeStopped}},
+	})
+	got, cut, err := Moments(ctx, s, "c1", "shop", mins(0), mins(20))
+	if err != nil || cut {
+		t.Fatal(err, cut)
+	}
+	want := []time.Time{mins(3), mins(5), mins(8), mins(10), mins(12)}
+	if len(got) != len(want) {
+		t.Fatalf("moments %v, want %v", got, want)
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) {
+			t.Errorf("moment %d: %v, want %v", i, got[i], want[i])
+		}
+	}
+	if all, _, _ := Moments(ctx, s, "c1", "", mins(0), mins(20)); len(all) != 6 {
+		t.Errorf("every namespace: %v", all)
+	}
+}

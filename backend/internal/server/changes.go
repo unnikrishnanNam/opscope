@@ -301,6 +301,16 @@ type timelineAnswer struct {
 	// Health is the health strip, with ?health=1: for each bucket, the most
 	// objects failing and degraded at once (docs/design/time-machine.md).
 	Health []changes.HealthCount `json:"health,omitempty"`
+	// Moments, with ?health=1, are the times something in the namespace
+	// changed: changes, health transitions, the ends of gaps. The
+	// time machine's scrubber snaps to them. MomentsCut says there were
+	// more than changes.MaxMoments and only the newest are listed.
+	Moments    []time.Time `json:"moments,omitempty"`
+	MomentsCut bool        `json:"momentsCut,omitempty"`
+	// CompleteSince, with ?health=1, is the oldest moment the time machine
+	// can rebuild: once history's first lists were all recorded, and no
+	// older than retention keeps whole.
+	CompleteSince time.Time `json:"completeSince,omitzero"`
 }
 
 type timelineBucket struct {
@@ -412,7 +422,17 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 			out.Buckets = append(out.Buckets, timelineBucket{From: t})
 		}
 		if r.URL.Query().Get("health") == "1" {
-			if out.Health, err = changes.HealthCounts(ctx, cfg.History, cluster.ID, cq.Namespace, start, out.To, step); err != nil {
+			if out.Health, err = changes.HealthCounts(ctx, cfg.History, cluster.ID, cq.Namespace, start, out.To, step); err == nil {
+				out.Moments, out.MomentsCut, err = changes.Moments(ctx, cfg.History, cluster.ID, cq.Namespace, out.From, out.To)
+			}
+			if err == nil {
+				var complete map[string]time.Time
+				if complete, err = cfg.History.CompleteSince(ctx, cluster.ID); errors.Is(err, store.ErrNotFound) {
+					err = nil
+				}
+				out.CompleteSince = complete[store.ClassChanges]
+			}
+			if err != nil {
 				writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
 				return
 			}
