@@ -184,3 +184,36 @@ func TestRestartSettlesBeforeEvaluating(t *testing.T) {
 	}
 }
 
+// mergeHistory has one transition and one resolved signal, as the store
+// gives them back: in UTC, to the millisecond.
+type mergeHistory struct {
+	pastHistory
+	at time.Time
+}
+
+func (h *mergeHistory) Transitions(context.Context, string, string) ([]Transition, error) {
+	return []Transition{{UID: "u", From: Healthy, To: Failing, At: h.at.UTC().Truncate(time.Millisecond)}}, nil
+}
+
+func (h *mergeHistory) Resolved(context.Context, string) ([]Signal, error) {
+	at := h.at.UTC().Truncate(time.Millisecond)
+	return []Signal{{ID: "s", State: Resolved, FirstSeen: at, Resolved: &at}}, nil
+}
+
+// What's both in memory (local time, to the nanosecond) and in the store
+// (UTC, to the millisecond) is listed once.
+func TestMergeWithHistoryAcrossZones(t *testing.T) {
+	ist := time.FixedZone("IST", 5*3600+1800)
+	at := time.Date(2026, 12, 8, 18, 24, 8, 775465000, ist)
+	e := NewEngine(newFakeFeed(), Default, quiet)
+	e.SetHistory(&mergeHistory{at: at})
+	got := e.Transitions(context.Background(), "lab", "u", []Transition{{UID: "u", From: Healthy, To: Failing, At: at}})
+	if len(got) != 1 {
+		t.Errorf("transitions: %+v, want one", got)
+	}
+	resolved := at
+	signals := e.Resolved(context.Background(), "lab", Filter{}, []Signal{{ID: "s", State: Resolved, FirstSeen: at, Resolved: &resolved}})
+	if len(signals) != 1 {
+		t.Errorf("resolved signals: %+v, want one", signals)
+	}
+}

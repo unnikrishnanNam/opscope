@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 	"time"
 
 	"opscope/internal/resources"
@@ -91,12 +92,14 @@ func (e *Engine) Transitions(ctx context.Context, cluster, uid string, live []Tr
 		e.logger.Debug("couldn't read transitions from history", "cluster", cluster, "error", err)
 		return live
 	}
-	seen := map[time.Time]bool{}
+	// By millisecond, which is what the store keeps: a time.Time also
+	// carries its zone, and the store's are UTC while memory's are local.
+	seen := map[int64]bool{}
 	for _, t := range stored {
-		seen[t.At.Truncate(time.Millisecond)] = true
+		seen[t.At.UnixMilli()] = true
 	}
 	for _, t := range live {
-		if !seen[t.At.Truncate(time.Millisecond)] {
+		if !seen[t.At.UnixMilli()] {
 			stored = append(stored, t)
 		}
 	}
@@ -118,7 +121,7 @@ func (e *Engine) Resolved(ctx context.Context, cluster string, f Filter, live []
 		e.logger.Debug("couldn't read resolved signals from history", "cluster", cluster, "error", err)
 		return live
 	}
-	key := func(s Signal) string { return s.ID + "\x00" + s.FirstSeen.Truncate(time.Millisecond).String() }
+	key := func(s Signal) string { return s.ID + "\x00" + strconv.FormatInt(s.FirstSeen.UnixMilli(), 10) }
 	out := slices.Clone(live)
 	have := map[string]bool{}
 	for _, s := range live {
