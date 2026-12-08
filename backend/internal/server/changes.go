@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opscope/internal/changes"
 	"opscope/internal/clusters"
 	"opscope/internal/collector"
 	"opscope/internal/store"
@@ -297,6 +298,9 @@ type timelineAnswer struct {
 	Total        int              `json:"total"`
 	Issues       []timelineIssue  `json:"issues"`
 	Gaps         []store.Gap      `json:"gaps"`
+	// Health is the health strip, with ?health=1: for each bucket, the most
+	// objects failing and degraded at once (docs/design/time-machine.md).
+	Health []changes.HealthCount `json:"health,omitempty"`
 }
 
 type timelineBucket struct {
@@ -406,6 +410,12 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 		}
 		for t := start; t.Before(out.To); t = t.Add(step) {
 			out.Buckets = append(out.Buckets, timelineBucket{From: t})
+		}
+		if r.URL.Query().Get("health") == "1" {
+			if out.Health, err = changes.HealthCounts(ctx, cfg.History, cluster.ID, cq.Namespace, start, out.To, step); err != nil {
+				writeError(w, http.StatusInternalServerError, "couldn't read history: "+err.Error())
+				return
+			}
 		}
 		for _, c := range counts {
 			i := int(c.From.Sub(start) / step)

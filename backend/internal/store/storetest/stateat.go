@@ -84,6 +84,18 @@ func objectsAtMoments(t *testing.T, s store.Store) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
+	// Without objects: the same objects and versions, and no bodies.
+	n := 0
+	s.ObjectsAt(ctx, store.ObjectsQuery{Cluster: "c1", At: at(time.Hour), WithoutObjects: true}, func(v store.Version) error {
+		n++
+		if v.Object != nil || v.Version == 0 {
+			t.Errorf("without objects: %+v", v)
+		}
+		return nil
+	})
+	if n != 4 {
+		t.Errorf("without objects: %d objects, want 4", n)
+	}
 	var obj string
 	s.ObjectsAt(ctx, store.ObjectsQuery{Cluster: "c1", Namespaces: []string{"shop"}, At: at(90 * time.Minute)},
 		func(v store.Version) error {

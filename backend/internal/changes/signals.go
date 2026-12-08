@@ -62,7 +62,7 @@ func (l *Ledger) transition(h bus.HealthChanged) {
 	if c == nil || c.deleting {
 		return
 	}
-	t := store.Transition{Cluster: h.Cluster, UID: h.UID, From: h.From, To: h.To, At: h.At, Signals: h.Signals}
+	t := store.Transition{Cluster: h.Cluster, UID: h.UID, Namespace: h.Namespace, From: h.From, To: h.To, At: h.At, Signals: h.Signals}
 	if c.health != nil {
 		c.health[h.UID] = t
 	}

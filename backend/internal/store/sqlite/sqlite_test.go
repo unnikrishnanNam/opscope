@@ -74,12 +74,16 @@ func TestUpgradeRecordsWhatOldRetentionRemoved(t *testing.T) {
 		v("whole", "deployments", 1, t0), v("whole", "deployments", 2, t0.Add(time.Hour)),
 		v("cut", "deployments", 3, t0.Add(2*time.Hour)), v("cut", "deployments", 4, t0.Add(5*time.Hour)), // 1 and 2 removed
 		v("pod", "pods", 2, t0.Add(3*time.Hour)), // 1 removed
+	}, Transitions: []store.Transition{
+		{Cluster: "c1", UID: "cut", From: "healthy", To: "failing", At: t0.Add(4 * time.Hour)},
+		{Cluster: "c1", UID: "gone", From: "healthy", To: "failing", At: t0.Add(4 * time.Hour)},
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	db.SetCluster(ctx, store.Cluster{ID: "c1", Since: t0})
 	// Back to schema 2, as v1.7 left it.
-	for _, q := range []string{`DROP TABLE complete`, `DROP INDEX versions_at`, `UPDATE meta SET value = '2' WHERE key = 'schema'`} {
+	for _, q := range []string{`DROP INDEX transitions_ns`, `ALTER TABLE transitions DROP COLUMN namespace`,
+		`DROP TABLE complete`, `DROP INDEX versions_at`, `UPDATE meta SET value = '2' WHERE key = 'schema'`} {
 		if _, err := db.db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
@@ -98,6 +102,16 @@ func TestUpgradeRecordsWhatOldRetentionRemoved(t *testing.T) {
 	want := map[string]time.Time{store.ClassChanges: t0.Add(2 * time.Hour), store.ClassPods: t0.Add(3 * time.Hour), store.ClassHealth: t0}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("CompleteSince after upgrading:\n got %v\nwant %v", got, want)
+	}
+	// Migration 004 gives transitions their object's namespace, from its
+	// versions; one history has no version of keeps none.
+	ts, _ := db.Transitions(ctx, store.TransitionQuery{Cluster: "c1"})
+	ns := map[string]string{}
+	for _, tr := range ts {
+		ns[tr.UID] = tr.Namespace
+	}
+	if want := map[string]string{"cut": "shop", "gone": ""}; !reflect.DeepEqual(ns, want) {
+		t.Errorf("transitions' namespaces after upgrading: %v, want %v", ns, want)
 	}
 }
 

@@ -30,8 +30,8 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-07):** M2 done: the graph engine draws any covered moment from history, with
-health, and matches the live map on a real cluster. M3 is next.
+**Status (2026-12-08):** M3 done: the graph endpoints answer for any covered moment, two moments
+can be compared, and the timeline has a health strip. M4 is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -378,14 +378,15 @@ DeleteBookmark(ctx context.Context, cluster, id string) error      // M6
 Evidence (contract 4) is unchanged. A node at T carries the resourceVersion and seen time of the
 version it was built from, and its edges' evidence points at that version's fields.
 
-### Schema (migration 003)
+### Schema (migrations 003 and 004)
 
 | Change | What |
 | ------ | ---- |
-| index `versions_at` on `versions (cluster, namespace, uid, version, seen, deleted)` | `ObjectsAt` finds a namespace's objects and their version at T from the index, and reads an object only for the version it returns |
-| table `complete` | `(cluster, class)` → the oldest moment retention left complete; seeded from what v1.7's rule removed |
+| index `versions_at` on `versions (cluster, namespace, uid, version, seen, deleted)` | `ObjectsAt` finds a namespace's objects and their version at T from the index, and reads an object only for the version it returns (003) |
+| table `complete` | `(cluster, class)` → the oldest moment retention left complete; seeded from what v1.7's rule removed (003) |
+| column `transitions.namespace`, index `(cluster, namespace, at)` | the health strip for one namespace; filled for existing rows from their objects' versions (004, M3) |
 
-Bookmarks get their table in M6, in migration 004, with the rest of that phase. Retention's rules
+Bookmarks get their table in M6, in migration 005, with the rest of that phase. Retention's rules
 for versions and transitions become "replaced before the window's start". That is a query change,
 not a schema change.
 
@@ -393,17 +394,18 @@ not a schema change.
 
 | Endpoint | Returns |
 | -------- | ------- |
-| `GET /api/clusters/{id}/graph/…?at=` | every graph endpoint takes `at` (RFC 3339, or `now`); the answer's `built` is `history`, with `at`, `uncertain` and `historySince` |
-| `GET /api/clusters/{id}/graph/compare?namespace=&from=&to=` | the union graph with each node and edge marked `added`, `removed`, `changed` or `same`, and the changes between |
-| `GET /api/clusters/{id}/changes/timeline?…&health=1` | each bucket gains `failing` and `degraded`: the most objects in that state at once in the bucket |
+| `GET /api/clusters/{id}/graph/…?at=` | every graph endpoint takes `at` (RFC 3339, or `now`); the answer's `built` is `history`, with `at` and `uncertain` |
+| `GET /api/clusters/{id}/graph/compare?namespace=&from=&to=` | both moments' info, the union graph with each node and edge marked `added`, `removed`, `changed` or `same`, and counts; the changes between come from `/changes?since=&until=` |
+| `GET /api/clusters/{id}/changes/timeline?…&health=1` | adds `health`, one entry per bucket: the most objects `failing` and `degraded` at once in it |
 | `GET /api/clusters/{id}/bookmarks` | the cluster's bookmarks |
 | `POST /api/clusters/{id}/bookmarks` | add one: `{name, namespace, at}` |
 | `DELETE /api/clusters/{id}/bookmarks/{bookmark}` | remove one |
 | `GET /api/clusters/{id}/export?namespace=&from=&to=` | the post-mortem file, as a download |
 
-An `at` before history, or older than what's kept, is a `409` with `historySince` and
-`completeSince`, so the page can say from when. Without a store, `at` is a `409` saying history is
-off. All of it goes into `docs/api.md`.
+An `at` before history, or older than what's kept, is a `409` with `code: before_history` and
+`historySince` (the oldest moment it can give), so the page can say from when. Without a store it's
+a `409` with `code: no_history`; after now, a `400` with `code: not_yet`. All of it is in
+`docs/api.md`.
 
 ## Phase M0: Plan
 
@@ -451,10 +453,14 @@ Goal: the graph at any covered moment, with health, matching the live map at "no
 
 Goal: everything the pages need, documented.
 
-- [ ] `at=` on every graph endpoint; `built: "history"`, `uncertain`, the `409` before history
-- [ ] `/graph/compare`
-- [ ] `/changes/timeline?health=1`
-- [ ] `docs/api.md`
+- [x] `at=` on every graph endpoint; `built: "history"`, `uncertain`, the `409` before history
+- [~] `/graph/compare` (the changes between come from `/changes`; see notes)
+- [~] `/changes/timeline?health=1` (a `health` list beside the buckets, from transitions that now
+      keep their namespace: migration 004; see notes)
+- [x] `docs/api.md`
+- [x] Bugs found on the way fixed, one commit each: health transitions lost within one
+      millisecond; the Health tab and Resolved list showing an entry twice; health and signals
+      flipping at a restart (see notes)
 
 ## Phase M4: Scrubber
 
@@ -691,3 +697,87 @@ Goal: v1.8.0 is ready to tag.
     beyond their window, past retention), `TestDecode`.
   - `storetest`: occurrences open at a moment.
 - **Checks:** `go vet`, `gofmt`, `go test ./...`.
+
+### M3: API (2026-12-08)
+
+- **`?at=` on every graph endpoint** goes to `graph.Engine.ReadAt`; no `at`, or `at=now`, is the
+  live graph as before. The answer is the same shape with `built: "history"`, `at` and
+  `uncertain`.
+  - A moment history can't give is a `409`: `before_history` with `historySince` (the oldest
+    moment it can give), or `no_history`. A moment after now is a `400`, `not_yet`. The store
+    failing is a `500`.
+  - The answer doesn't carry `historySince` as the plan said: the scrubber reads the range from
+    the timeline, which has it, and only an error needs to say it.
+- **`/graph/compare`** reads both moments from history ("now" two seconds back, as M2 found it
+  must). It answers both moments' info, the union with each node and edge marked, what differs
+  about each changed node, and counts. It doesn't list the changes between, as the plan said:
+  `/changes?namespace=&since=&until=` already lists them, grouped as the Changes page shows them,
+  and the page asks for them there.
+- **The health strip** is `/changes/timeline?health=1`, a `health` list beside the buckets (not
+  fields in each bucket: a list is left out whole when it isn't asked for).
+  - It's worked out by `changes.HealthCounts` from three things: the transitions, the deletions in
+    the change log, and which objects existed at the range's start. The Signal engine forgets a
+    deleted object's health without a transition, so a failing pod that's deleted would otherwise
+    count for ever.
+  - For one namespace, transitions need their namespace. `bus.HealthChanged` had it but the store
+    dropped it. Migration 004 adds the column and fills it for existing rows from their objects'
+    versions; a transition about an object history no longer has a version of keeps none, and
+    counts only for every namespace.
+  - Events at the same moment are applied together before counting, and a bucket counts what it
+    carried in only if nothing happened at its very start. Otherwise a transition exactly on a
+    boundary, or two objects swapping at one moment, showed counts that never existed (found by the
+    server test, fixed before it was ever right).
+- **`ObjectsQuery.WithoutObjects`** lists which objects existed and their versions without reading
+  the objects; the health strip uses it.
+- **Checked on the kind cluster.** The server was restarted overnight (the machine slept), so it
+  ran migration 004 on a database written since yesterday, and recorded the night as a gap.
+  - At 17:52:05, `changes-test` is rebuilt as it was before `changes.sh`, with health. A moment
+    inside the night's gap says `uncertain` with the gap. Before history is the `409` with
+    `historySince` 17:52:01.61; a moment next year is the `400`.
+  - `find` at a moment without a namespace rebuilds the whole cluster.
+  - Compare 17:52:05 → 18:00 in `changes-test` gives 9 added, 5 removed, 6 changed, as in M2's
+    check.
+  - `issues-test`'s health strip shows 12 failing at 17:52 rising to 17 a minute later, as the
+    scenario's pods started failing.
+- **Bugs found, and fixed one commit each.** Comparing yesterday with now showed two objects in
+  `issues-test` gone healthy that are broken on purpose. The history behind that was wrong, for
+  three reasons, all in released code:
+  1. **Health transitions lost within one millisecond (v1.7).** Transitions are keyed by object
+     and millisecond, and a second one in the same millisecond was dropped. At a restart the
+     Ingress `old` went failing → healthy → failing within 0.1 ms; the second was lost, and
+     history said `old` was healthy while it was failing. Now a second transition moves the first
+     on (it keeps its From and takes the new To), and one that ends where it began goes. It's in
+     the conformance suite.
+  2. **The Health tab and the Issues page's Resolved list showed some entries twice (v1.6).**
+     Merging what's in memory with what's stored compared `time.Time` values, which carry a time
+     zone: the store's are UTC, memory's local. In a container the zone is UTC and it never
+     showed; run locally, it does. They're now compared by millisecond.
+  3. **Health and signals flipped at every restart (v1.6).** A live world evaluates each object as
+     its kind arrives. After a restart, Services are listed before pods, so a Service whose
+     selector matches nothing was "healthy" (the detector says nothing while pods can't be read)
+     and its restored health flipped. Nothing re-checked it once pods arrived, since a pod only
+     re-checks the Services that select it, so a minute later its restored signal was closed
+     "between the stop and now", and it stayed healthy until something touched it. An Ingress
+     listed before Services was briefly "backend missing" the other way.
+     - Now a live world settles first. It evaluates nothing until it has every kind it can read
+       (or 30 seconds have passed, for clusters where some kind never arrives, such as pods read
+       per namespace), and then evaluates every object once. It settles before it says it's
+       complete, so no reader sees the health it had before.
+     - `TestRestartSettlesBeforeEvaluating` plays the restart. Without the fix it fails as the
+       cluster did.
+  - **Checked by restarting Opscope on the kind cluster twice with the fixes.**
+    - The first restart wrote only corrections of the damage the unfixed one had done. `old` and
+      `web`'s signals continued and their health went back to failing. Four Services whose
+      occurrences the bug had closed were found again and raised two minutes later, after their
+      wait.
+    - The second restart, from consistent history, wrote nothing at all. Over the 2½ minutes
+      after it, longer than any detector's wait, there were no transitions and no signal
+      opened or closed. The 42 open signals continued, and the one-second stop is a gap.
+- **Tests:**
+  - `server`: `TestGraphAt`, `TestGraphAtErrors`, `TestGraphCompare` and `TestTimelineHealth`.
+  - `changes`: `TestHealthCounts` (deletions, namespaces, a swap at a bucket's start).
+  - `signals`: `TestRestartSettlesBeforeEvaluating` and `TestMergeWithHistoryAcrossZones`.
+  - `storetest`: transitions by namespace, two in one millisecond, and `WithoutObjects`.
+  - `sqlite`: the upgrade test also undoes migration 004 and checks the namespaces it fills.
+- **Checks:** `go vet` (also for Linux), `gofmt`, `go test ./...`, `go test -race` for signals,
+  server, changes and graph.

@@ -462,8 +462,11 @@ func transitions(t *testing.T, s store.Store) {
 	write(t, s, store.Batch{Transitions: []store.Transition{
 		{Cluster: "c1", UID: "u1", From: "healthy", To: "failing", At: at(0), Signals: []string{"s1", "s2"}},
 		{Cluster: "c1", UID: "u1", From: "failing", To: "healthy", At: at(time.Hour)},
-		{Cluster: "c1", UID: "u2", From: "healthy", To: "degraded", At: at(30 * time.Minute), Signals: []string{"s3"}},
+		{Cluster: "c1", UID: "u2", Namespace: "shop", From: "healthy", To: "degraded", At: at(30 * time.Minute), Signals: []string{"s3"}},
 	}})
+	if shop, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Namespace: "shop"}); len(shop) != 1 || shop[0].UID != "u2" || shop[0].Namespace != "shop" {
+		t.Errorf("in shop: %+v", shop)
+	}
 	all, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"})
 	if len(all) != 3 || all[1].UID != "u2" || !slices.Equal(all[0].Signals, []string{"s1", "s2"}) || all[2].Signals != nil {
 		t.Errorf("all: %+v", all)

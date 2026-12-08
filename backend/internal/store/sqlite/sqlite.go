@@ -246,8 +246,8 @@ func (s *DB) Write(ctx context.Context, b store.Batch) error {
 	}
 	for _, t := range b.Transitions {
 		signals, _ := json.Marshal(nonNil(t.Signals))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO transitions (cluster, uid, at, from_state, to_state, signals)
-			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transitions (cluster, uid, at, from_state, to_state, signals, namespace)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals), t.Namespace); err != nil {
 			return err
 		}
 	}
@@ -637,14 +637,18 @@ func (s *DB) ObjectsAt(ctx context.Context, q store.ObjectsQuery, fn func(store.
 		args = append(args, ms(q.At))
 	}
 	where = append(where, "v.version = "+newest, "v.deleted = 0")
-	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixed("v.", versionColumns)+`, v.object FROM versions v WHERE `+
+	object := ", v.object"
+	if q.WithoutObjects {
+		object = ""
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixed("v.", versionColumns)+object+` FROM versions v WHERE `+
 		strings.Join(where, " AND ")+` ORDER BY v.uid`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		v, err := scanVersion(rows, true)
+		v, err := scanVersion(rows, !q.WithoutObjects)
 		if err != nil {
 			return err
 		}
@@ -750,6 +754,10 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		where += " AND uid = ?"
 		args = append(args, q.UID)
 	}
+	if q.Namespace != "" {
+		where += " AND namespace = ?"
+		args = append(args, q.Namespace)
+	}
 	if !q.Since.IsZero() {
 		where += " AND at >= ?"
 		args = append(args, ms(q.Since))
@@ -758,7 +766,7 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		where += " AND at <= ?"
 		args = append(args, ms(q.Until))
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT cluster, uid, at, from_state, to_state, signals FROM transitions WHERE `+
+	rows, err := s.db.QueryContext(ctx, `SELECT cluster, uid, at, from_state, to_state, signals, namespace FROM transitions WHERE `+
 		where+` ORDER BY at, uid LIMIT ?`, append(args, plainLimit(q.Limit))...)
 	if err != nil {
 		return nil, err
@@ -769,7 +777,7 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		var t store.Transition
 		var at int64
 		var signals string
-		if err := rows.Scan(&t.Cluster, &t.UID, &at, &t.From, &t.To, &signals); err != nil {
+		if err := rows.Scan(&t.Cluster, &t.UID, &at, &t.From, &t.To, &signals, &t.Namespace); err != nil {
 			return nil, err
 		}
 		t.At = fromMs(at)

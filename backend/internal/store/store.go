@@ -213,12 +213,13 @@ type Gap struct {
 
 // Transition is one change of an object's health.
 type Transition struct {
-	Cluster string    `json:"cluster"`
-	UID     string    `json:"uid"`
-	From    string    `json:"from"`
-	To      string    `json:"to"`
-	At      time.Time `json:"at"`
-	Signals []string  `json:"signals,omitempty"`
+	Cluster   string    `json:"cluster"`
+	UID       string    `json:"uid"`
+	Namespace string    `json:"namespace,omitempty"` // the object's; "" for cluster-wide kinds
+	From      string    `json:"from"`
+	To        string    `json:"to"`
+	At        time.Time `json:"at"`
+	Signals   []string  `json:"signals,omitempty"`
 }
 
 // Occurrence is one stretch of time a signal was open. A signal that
@@ -285,6 +286,9 @@ type ObjectsQuery struct {
 	Namespaces []string
 	Resources  []string
 	At         time.Time // zero means now: every object's newest version
+	// WithoutObjects leaves the objects out: only which objects existed,
+	// and their versions.
+	WithoutObjects bool
 }
 
 // Count is how many changes one class of actor made in one bucket of
@@ -309,11 +313,12 @@ type Page[T any] struct {
 
 // TransitionQuery picks transitions. Zero fields don't filter.
 type TransitionQuery struct {
-	Cluster string
-	UID     string
-	Since   time.Time
-	Until   time.Time
-	Limit   int
+	Cluster   string
+	UID       string
+	Namespace string // only objects in this namespace; zero doesn't filter
+	Since     time.Time
+	Until     time.Time
+	Limit     int
 }
 
 // OccurrenceQuery picks occurrences. Zero fields don't filter.

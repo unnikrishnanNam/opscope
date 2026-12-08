@@ -407,6 +407,15 @@ its counts but no `top`. `issues` are the warning and critical issues that opene
 the namespace, if one is given; the other filters don't apply to them). Without a history store,
 `stored` is `false` and the rest is empty.
 
+With `?health=1`, the answer adds `health`, one entry for each bucket: the most objects that were
+`failing` and `degraded` at any one moment of it, in the namespace if one is given (the other
+filters don't apply). It's read from the health history, and an object stops counting when it's
+deleted.
+
+```json
+"health": [{ "from": "2026-12-05T10:30:00Z", "failing": 2, "degraded": 1 }]
+```
+
 ### `GET /api/clusters/{id}/changes/{change}`
 
 One change by its `id`, with its diff: `diff` lists each changed `field` with its `path`
@@ -721,6 +730,69 @@ cluster-wide kinds). Walks take `?depth=` (steps, 2 by default, at most 10) and 
 kinds to follow, comma-separated). A walk reaches a Node, StorageClass or GatewayClass but doesn't
 go on through it, unless it starts there. Node IDs are passed in the query string, since a
 placeholder's has slashes. An unknown node is `404`, a bad parameter `400`.
+
+### The graph at a moment
+
+Every graph endpoint also takes `?at=`, a moment in RFC 3339 (`2026-12-07T14:02:00Z`, with or
+without fractions of a second). The answer is the graph as it was then, rebuilt from the history
+store: `namespace` and the cluster-wide kinds, or the whole cluster without `namespace`. `at=now`,
+or no `at`, is the graph now, as above.
+
+```json
+{
+  "built": "history",
+  "at": "2026-12-07T14:02:00Z",
+  "uncertain": { "from": "2026-12-07T02:10:00Z", "to": "2026-12-07T14:30:00Z", "reason": "opscope_stopped" },
+  "partial": [
+    { "resource": "endpointslices", "code": "not_recorded", "reason": "history doesn't keep EndpointSlices; Services show the pods their selectors pick" },
+    { "resource": "pods", "code": "not_kept", "reason": "history keeps pods for a shorter time; it has them from 2026-12-05T09:00:00Z" }
+  ],
+  "nodes": ["…"],
+  "edges": ["…"]
+}
+```
+
+- `built` is `history`, and `at` the moment asked for.
+- `uncertain` is set when Opscope wasn't watching at that moment: changes made in the gap were
+  recorded when it noticed them, at the gap's end, so the graph may show objects as they were
+  before the gap.
+- `partial` adds two codes to the live ones: `not_recorded` for kinds history doesn't keep
+  (EndpointSlices, so there are no `endpoints` edges: Services still `select` their pods), and
+  `not_kept` for kinds it no longer keeps that far back (pods are kept for less time than other
+  objects). A kind Opscope can't read in the cluster now is named as it is live.
+- A node has no `status` text: history doesn't keep status. Its `health` is its health at that
+  moment, from the health history. Its `resourceVersion` is that of its last recorded change of
+  spec or metadata, not of later status updates, so it can be older than the live one.
+- A moment history can't give is `409`, with `code` `before_history` (before history began, or
+  older than retention keeps whole: `historySince` says from when it can) or `no_history`
+  (there's no history store). A moment after now is `400` with `code` `not_yet`.
+
+### `GET /api/clusters/{id}/graph/compare?namespace=&from=&to=`
+
+How a namespace (or, without `namespace`, the whole cluster) changed from one moment to another.
+`from` is needed; `to` is a moment or `now` (the default). Both are read from history, `now`
+too, a couple of seconds back: compared with the live graph, nearly every pod would show as
+changed for its status updates alone.
+
+```json
+{
+  "from": { "built": "history", "at": "2026-12-07T14:00:00Z", "partial": [] },
+  "to": { "built": "history", "at": "2026-12-07T15:00:00Z", "partial": [] },
+  "nodes": [
+    { "id": "…", "kind": "Pod", "name": "web-5d8c-x1", "…": "…", "compare": "removed" },
+    { "id": "…", "kind": "ConfigMap", "name": "flags", "…": "…", "compare": "changed", "changed": ["version", "edges"] }
+  ],
+  "edges": [{ "id": "…", "from": "…", "to": "…", "kind": "selects", "…": "…", "compare": "added" }],
+  "counts": { "added": 4, "removed": 1, "changed": 3 }
+}
+```
+
+`nodes` and `edges` are both moments together, each as it is at `to` where it's in both. Each
+node's `compare` is `added` (only at `to`), `removed` (only at `from`), `changed` or `same`; a
+changed node's `changed` says what differs: `version` (another resourceVersion), `presence`,
+`health`, `edges` (an edge to or from it came or went). An edge is `added`, `removed` or `same`.
+The changes that explain the difference are `/changes?namespace=&since=&until=` with the same
+moments. Errors are as for `?at=`; `from` at or after `to` is `400`.
 
 ### `GET /api/clusters/{id}/graph/find?resource=&namespace=&name=&depth=`
 
