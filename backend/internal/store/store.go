@@ -34,9 +34,12 @@ var (
 // Store is what the engines read and write history through.
 type Store interface {
 	// Write stores a batch in one transaction: all of it or none of it.
-	// Writing a change, version, gap or transition that's already there
-	// (same key) is not an error and changes nothing. An occurrence with
-	// the same key is updated: its resolve time, count and evidence move on.
+	// Writing a change, version or gap that's already there (same key) is
+	// not an error and changes nothing. An occurrence with the same key is
+	// updated: its resolve time, count and evidence move on. A transition
+	// with the same key (an object, a millisecond) moves the stored one on:
+	// it keeps its From and takes the new To; if that's back to From, there
+	// was no transition and the row goes.
 	Write(ctx context.Context, b Batch) error
 
 	// Changes lists changes newest first, a page at a time.

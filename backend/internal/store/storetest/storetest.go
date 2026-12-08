@@ -479,6 +479,20 @@ func transitions(t *testing.T, s store.Store) {
 	if len(until) != 2 {
 		t.Errorf("until 30m: %+v", until)
 	}
+	// Two transitions of one object in one millisecond: the second moves
+	// the first on, and back where it started there was none.
+	write(t, s, store.Batch{Transitions: []store.Transition{
+		{Cluster: "c1", UID: "u3", From: "failing", To: "healthy", At: at(2 * time.Hour)},
+		{Cluster: "c1", UID: "u3", From: "healthy", To: "failing", At: at(2 * time.Hour)},
+		{Cluster: "c1", UID: "u4", From: "failing", To: "healthy", At: at(2 * time.Hour)},
+	}})
+	write(t, s, store.Batch{Transitions: []store.Transition{
+		{Cluster: "c1", UID: "u4", From: "healthy", To: "degraded", At: at(2 * time.Hour), Signals: []string{"s4"}},
+	}})
+	same, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Since: at(2 * time.Hour)})
+	if len(same) != 1 || same[0].UID != "u4" || same[0].From != "failing" || same[0].To != "degraded" || same[0].Signals[0] != "s4" {
+		t.Errorf("two in one millisecond: %+v", same)
+	}
 	limited, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Limit: 1})
 	if len(limited) != 1 || limited[0].UID != "u1" {
 		t.Errorf("limit 1: %+v", limited)

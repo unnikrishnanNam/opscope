@@ -246,8 +246,17 @@ func (s *DB) Write(ctx context.Context, b store.Batch) error {
 	}
 	for _, t := range b.Transitions {
 		signals, _ := json.Marshal(nonNil(t.Signals))
+		// A second transition of an object in the same millisecond moves the
+		// first one on: it keeps where the object started and takes where it
+		// ended. Back where it started, there was no transition at all.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO transitions (cluster, uid, at, from_state, to_state, signals, namespace)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals), t.Namespace); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cluster, uid, at) DO UPDATE SET
+				to_state = excluded.to_state, signals = excluded.signals, namespace = excluded.namespace`,
+			t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals), t.Namespace); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM transitions WHERE cluster = ? AND uid = ? AND at = ? AND from_state = to_state`,
+			t.Cluster, t.UID, ms(t.At)); err != nil {
 			return err
 		}
 	}
