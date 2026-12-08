@@ -304,3 +304,43 @@ func windowStaysWholeByAge(t *testing.T, s store.Store) {
 func windowStaysWholeBySize(t *testing.T, s store.Store) {
 	windowStaysWhole(t, s, store.Policy{}, true)
 }
+
+func bookmarks(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	if list, err := s.Bookmarks(ctx, "c1"); err != nil || list == nil || len(list) != 0 {
+		t.Fatalf("no bookmarks: %v, %v; want an empty list", list, err)
+	}
+	before := store.Bookmark{Cluster: "c1", ID: "b1", Namespace: "shop", Name: "before the 14:00 deploy", At: at(2 * time.Hour), Created: at(5 * time.Hour)}
+	whole := store.Bookmark{Cluster: "c1", ID: "b2", Name: "night of the outage", At: at(time.Hour), Created: at(5 * time.Hour)}
+	other := store.Bookmark{Cluster: "c2", ID: "b1", Name: "another cluster's", At: at(0), Created: at(0)}
+	for _, b := range []store.Bookmark{before, whole, other} {
+		if err := s.SetBookmark(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, _ := s.Bookmarks(ctx, "c1")
+	if !reflect.DeepEqual(list, []store.Bookmark{whole, before}) {
+		t.Errorf("c1's bookmarks, oldest moment first:\n got %+v\nwant %+v", list, []store.Bookmark{whole, before})
+	}
+	// Renamed: the same ID replaces it.
+	before.Name = "before the deploy"
+	s.SetBookmark(ctx, before)
+	if list, _ := s.Bookmarks(ctx, "c1"); len(list) != 2 || list[1].Name != "before the deploy" {
+		t.Errorf("after renaming: %+v", list)
+	}
+	if err := s.DeleteBookmark(ctx, "c1", "b1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBookmark(ctx, "c1", "b1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("deleting it again: %v, want ErrNotFound", err)
+	}
+	if list, _ := s.Bookmarks(ctx, "c2"); len(list) != 1 {
+		t.Errorf("another cluster's bookmarks: %+v", list)
+	}
+	// Removing a cluster removes its bookmarks.
+	s.SetCluster(ctx, store.Cluster{ID: "c2", Since: at(0)})
+	s.DeleteCluster(ctx, "c2")
+	if list, _ := s.Bookmarks(ctx, "c2"); len(list) != 0 {
+		t.Errorf("a removed cluster's bookmarks: %+v", list)
+	}
+}

@@ -64,6 +64,24 @@ export function topologyLink(clusterId, { namespace, object, from, at } = {}, se
   return `/c/${encodeURIComponent(clusterId)}/topology?${q}`;
 }
 
+// exportHref is the post-mortem file for a window of a namespace (to null:
+// up to now), as a link the browser downloads.
+export function exportHref(clusterId, namespace, from, to) {
+  const q = new URLSearchParams({ namespace, from: atParam(from) });
+  if (to !== null) q.set("to", atParam(to));
+  return `/api/clusters/${encodeURIComponent(clusterId)}/export?${q}`;
+}
+
+// bookmarksFor is the bookmarks a namespace's map shows: its own and the
+// whole cluster's (namespace ""), oldest moment first, each with its
+// moment in milliseconds.
+export function bookmarksFor(list, namespace) {
+  return (list ?? [])
+    .filter((b) => !b.namespace || b.namespace === namespace)
+    .map((b) => ({ ...b, ms: Date.parse(b.at) }))
+    .sort((a, b) => a.ms - b.ms);
+}
+
 // timelinePathFor is the scrubber's timeline: changes, issues, gaps, the
 // health strip and the moments, in one namespace.
 export function timelinePathFor(clusterId, namespace, range) {

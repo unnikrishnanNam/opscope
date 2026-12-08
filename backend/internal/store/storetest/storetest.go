@@ -37,6 +37,7 @@ func Run(t *testing.T, open Open) {
 		{"Pin", pin},
 		{"ObjectsAt", objectsAtMoments},
 		{"CompleteSince", completeSince},
+		{"Bookmarks", bookmarks},
 		{"WindowStaysWholeByAge", windowStaysWholeByAge},
 		{"WindowStaysWholeBySize", windowStaysWholeBySize},
 		{"Gaps", gaps},

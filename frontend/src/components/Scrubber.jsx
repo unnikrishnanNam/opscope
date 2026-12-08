@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
 import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, snap } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
+import { FlagIcon } from "./icons.jsx";
 import { SegmentedControl } from "./Toggle.jsx";
 import "./Scrubber.css";
 
@@ -17,6 +18,9 @@ import "./Scrubber.css";
 //   range      one of SCRUB_RANGES' values, and onRange to pick another
 //   subject    what the map is of, for the slider's name: "shop"
 //   handleId   the handle's id, so a command can focus it
+//   bookmarks  flags above the bar, each a button that goes to its moment:
+//              [{ id, name, ms }] (bookmarksFor)
+//   footer     what goes under the bar: the page's bookmark and export tools
 //   compareFrom  comparing: the earlier moment (null: not comparing), and
 //              onCompare to move it or stop (null); without onCompare there's
 //              no Compare button (only a namespace's map can compare)
@@ -27,7 +31,19 @@ import "./Scrubber.css";
 
 const BLIND = new Set(["opscope_stopped", "stopped", "unreachable"]);
 
-export default function Scrubber({ timeline, at, onChange, range, onRange, subject, handleId, compareFrom = null, onCompare }) {
+export default function Scrubber({
+  timeline,
+  at,
+  onChange,
+  range,
+  onRange,
+  subject,
+  handleId,
+  compareFrom = null,
+  onCompare,
+  bookmarks = [],
+  footer,
+}) {
   const trackRef = useRef(null);
   const dragging = useRef(null); // "at" or "from" while a handle is dragged
   const to = Date.parse(timeline.to);
@@ -167,6 +183,27 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
         )}
       </div>
 
+      {bookmarks.some((b) => b.ms >= from && b.ms <= to) && (
+        <ul className="scrubber-flags" aria-label="Bookmarks">
+          {bookmarks
+            .filter((b) => b.ms >= from && b.ms <= to)
+            .map((b) => (
+              <li key={b.id} style={{ left: inside(pos(b.ms), 0) }}>
+                <button
+                  type="button"
+                  className={`scrubber-flag${b.ms === at ? " scrubber-flag-here" : ""}`}
+                  title={`${b.name}: ${momentText(b.ms)}`}
+                  onClick={() => goAt(b.ms)}
+                >
+                  <FlagIcon size={12} />
+                  <span className="visually-hidden">
+                    Go to bookmark {b.name}, {momentText(b.ms)}
+                  </span>
+                </button>
+              </li>
+            ))}
+        </ul>
+      )}
       <div
         ref={trackRef}
         className="scrubber-track"
@@ -256,6 +293,7 @@ export default function Scrubber({ timeline, at, onChange, range, onRange, subje
         <span>{axisWhen(barFrom + span / 2, span)}</span>
         <span>now</span>
       </div>
+      {footer}
       <p className="scrubber-hint">
         {comparing
           ? "Drag either handle, or use ← and → on it: the map shows what's different from the earlier moment to the later one."

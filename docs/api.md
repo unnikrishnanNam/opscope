@@ -839,6 +839,70 @@ of that name) or `on <node>` (what runs on that node), with an optional kind fir
 db-creds`, `what runs on node-3`. `<name>` can be `namespace/name`. With `namespace`, only answers
 in that namespace or cluster-wide count. A phrase it can't read is `400`, with what it can.
 
+## Bookmarks and the post-mortem export
+
+The time machine's bookmarks are names for moments, kept in the history store and shared by everyone
+who can open Opscope. Without a history store, these endpoints answer `409` with `code`
+`no_history`.
+
+### `GET /api/clusters/{id}/bookmarks`
+
+```json
+{
+  "bookmarks": [
+    { "cluster": "lab", "id": "9f2c41d07a3be815", "namespace": "shop", "name": "before the 14:00 deploy", "at": "2026-12-07T13:58:00Z", "created": "2026-12-07T15:10:22.401Z" }
+  ]
+}
+```
+
+Oldest moment first. A bookmark without `namespace` is for the whole cluster.
+
+### `POST /api/clusters/{id}/bookmarks`
+
+Adds one: `{"name": "before the 14:00 deploy", "namespace": "shop", "at": "2026-12-07T13:58:00Z"}`.
+`name` is 1 to 100 characters, `namespace` is optional, and `at` is a moment in RFC 3339 that has
+happened. Answers `201` with the bookmark. A cluster keeps at most 500: the next is a `409`.
+
+### `DELETE /api/clusters/{id}/bookmarks/{bookmark}`
+
+Removes one: `204`, or `404` when there's no such bookmark.
+
+### `GET /api/clusters/{id}/export?namespace=&from=&to=`
+
+A window of one namespace's history in one file, as a download
+(`opscope-<cluster>-<namespace>-<from>-<to>.json`). `from` is needed; `to` is a moment or, left
+out, now.
+
+```json
+{
+  "schema": "opscope.postmortem/v1",
+  "opscope": "v1.8.0",
+  "cluster": "lab",
+  "clusterName": "lab",
+  "namespace": "shop",
+  "from": "2026-12-07T13:00:00Z",
+  "to": "2026-12-07T15:00:00Z",
+  "exported": "2026-12-07T15:12:40Z",
+  "historySince": "2026-11-30T08:01:02.31Z",
+  "notes": ["Objects are as history keeps them: …"],
+  "state": { "at": "2026-12-07T13:00:00Z", "objects": [{ "resource": { "…": "…" }, "version": 4, "resourceVersion": "48211", "seen": "…", "object": { "…": "…" } }] },
+  "changes": [{ "id": "…", "op": "updated", "seen": "…", "actor": { "…": "…" }, "summary": "memory limit 512Mi → 256Mi", "diff": ["…"] }],
+  "transitions": [{ "uid": "…", "from": "healthy", "to": "failing", "at": "…" }],
+  "signals": [{ "signal": "…", "type": "oom_killed", "opened": "…", "resolved": "…", "…": "…" }],
+  "gaps": [{ "from": "…", "to": "…", "reason": "opscope_stopped" }]
+}
+```
+
+- `schema` names the file's shape; a change to it is a new version.
+- `state` is the namespace's objects as history kept them at `from`: metadata and spec, without
+  status. A ConfigMap's or Secret's `data` has its keys, each `"(value not kept)"`: values are never
+  kept, and the hashes history keeps of them aren't in the file either. Pods are left out when
+  `from` is older than history keeps pods, and `notes` says so.
+- `changes` are oldest first, each with its diff, at most 5,000 (`changesCut` when there were more).
+  `transitions` are the namespace's health changes in the window; `signals` the occurrences open at
+  some moment of it; `gaps` the times Opscope wasn't watching.
+- A `from` older than history is a `409` with `code` `before_history` and `historySince`.
+
 ## Usage
 
 CPU and memory usage comes from metrics-server. Without it, these endpoints answer `404` with

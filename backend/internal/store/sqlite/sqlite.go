@@ -717,6 +717,56 @@ func (s *DB) MarkComplete(ctx context.Context, cluster string, at time.Time) err
 	return nil
 }
 
+// Bookmarks lists a cluster's bookmarks, oldest moment first.
+func (s *DB) Bookmarks(ctx context.Context, cluster string) ([]store.Bookmark, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT cluster, id, namespace, name, at, created FROM bookmarks
+		WHERE cluster = ? ORDER BY at, id`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.Bookmark{}
+	for rows.Next() {
+		var b store.Bookmark
+		var at, created int64
+		if err := rows.Scan(&b.Cluster, &b.ID, &b.Namespace, &b.Name, &at, &created); err != nil {
+			return nil, err
+		}
+		b.At, b.Created = fromMs(at), fromMs(created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SetBookmark adds or replaces a bookmark.
+func (s *DB) SetBookmark(ctx context.Context, b store.Bookmark) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bookmarks (cluster, id, namespace, name, at, created) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (cluster, id) DO UPDATE SET namespace = excluded.namespace, name = excluded.name, at = excluded.at`,
+		b.Cluster, b.ID, b.Namespace, b.Name, ms(b.At), ms(b.Created))
+	return err
+}
+
+// DeleteBookmark removes a bookmark.
+func (s *DB) DeleteBookmark(ctx context.Context, cluster, id string) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE cluster = ? AND id = ?`, cluster, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 // Pin keeps a version through retention, or lets it go.
 func (s *DB) Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error {
 	if err := s.check(); err != nil {
@@ -919,7 +969,7 @@ func (s *DB) DeleteCluster(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"changes", "versions", "gaps", "transitions", "occurrences", "complete", "clusters"} {
+	for _, table := range []string{"changes", "versions", "gaps", "transitions", "occurrences", "complete", "bookmarks", "clusters"} {
 		col := "cluster"
 		if table == "clusters" {
 			col = "id"

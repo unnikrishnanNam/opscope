@@ -82,7 +82,7 @@ func TestUpgradeRecordsWhatOldRetentionRemoved(t *testing.T) {
 	}
 	db.SetCluster(ctx, store.Cluster{ID: "c1", Since: t0})
 	// Back to schema 2, as v1.7 left it.
-	for _, q := range []string{`DROP INDEX transitions_ns`, `ALTER TABLE transitions DROP COLUMN namespace`,
+	for _, q := range []string{`DROP TABLE bookmarks`, `DROP INDEX transitions_ns`, `ALTER TABLE transitions DROP COLUMN namespace`,
 		`DROP TABLE complete`, `DROP INDEX versions_at`, `UPDATE meta SET value = '2' WHERE key = 'schema'`} {
 		if _, err := db.db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)

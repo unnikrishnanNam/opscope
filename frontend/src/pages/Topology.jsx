@@ -11,19 +11,22 @@ import { PageHeader } from "../components/PageHeader.jsx";
 import Scrubber from "../components/Scrubber.jsx";
 import { SegmentedControl } from "../components/Toggle.jsx";
 import TopologyView from "../components/TopologyView.jsx";
-import { ChangesIcon, CloseIcon, NamespaceIcon, SearchIcon, TopologyIcon } from "../components/icons.jsx";
+import { ChangesIcon, CloseIcon, FlagIcon, NamespaceIcon, SearchIcon, TopologyIcon } from "../components/icons.jsx";
 import { countOf, kindIcon, kindName } from "../graph/kinds.js";
 import { typedNamespace } from "../namespaces.js";
 import { detailPath } from "../sections.js";
-import { atParam, momentText, pairText, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
+import { atParam, bookmarksFor, momentText, pairText, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
+import TimeTools from "./TimeTools.jsx";
 import { GRAPH_KINDS, topologyRequest } from "./topologyRequest.js";
 import "./Topology.css";
 
 // Without live updates (see live.js), or for kinds that can't be watched.
 const REFRESH_MS = 10_000;
 
-// The scrubber's handle, which "Topology at a moment…" focuses.
+// The scrubber's handle, which "Topology at a moment…" focuses, and the
+// button "Bookmark this moment" presses.
 const HANDLE_ID = "topology-scrubber-handle";
+const BOOKMARK_ID = "topology-bookmark";
 
 // The Topology page: how objects connect. Three ways in, from the URL:
 //
@@ -58,6 +61,17 @@ export default function Topology({ page }) {
     live: "changes",
   });
   const history = timeline.data?.stored ? timeline.data : null;
+  // Bookmarks: the namespace's and the whole cluster's.
+  const bookmarkList = useApi(base && history ? `${base}/bookmarks` : null);
+  const bookmarks = bookmarksFor(bookmarkList.data?.bookmarks, request.namespace);
+  // What "Export" covers: the two moments compared, or the bar's range up
+  // to now, from when history was whole.
+  const exportWindow = request.compare
+    ? { from: request.compare.from, to: request.compare.to }
+    : history && {
+        from: Math.max(Date.parse(history.from), history.completeSince ? Date.parse(history.completeSince) : 0),
+        to: null,
+      };
   // Scrubbing replaces the history entry rather than adding one a moment.
   const setAt = (ms) => setParams(withAt(params, ms), { replace: true });
   const setCompare = (ms) => setParams(withCompare(params, ms), { replace: true });
@@ -81,6 +95,38 @@ export default function Topology({ page }) {
             keywords: ["time machine", "history", "past", "rewind", "scrub", "when"],
             run: () => setTimeout(() => document.getElementById(HANDLE_ID)?.focus(), 0),
           },
+          ...(request.namespace
+            ? [
+                {
+                  id: "topology.bookmark",
+                  title: "Bookmark this moment",
+                  group: "This page",
+                  icon: FlagIcon,
+                  keywords: ["time machine", "name", "remember", "mark"],
+                  run: () => setTimeout(() => document.getElementById(BOOKMARK_ID)?.click(), 0),
+                },
+              ]
+            : []),
+          ...(bookmarks.length
+            ? [
+                {
+                  id: "topology.bookmarks",
+                  title: "Go to bookmark…",
+                  group: "This page",
+                  icon: FlagIcon,
+                  keywords: ["time machine", "bookmarks"],
+                  items: () =>
+                    bookmarks.map((b) => ({
+                      id: `topology.bookmark.${b.id}`,
+                      title: b.name,
+                      group: "Bookmarks",
+                      detail: momentText(b.ms),
+                      icon: FlagIcon,
+                      run: () => setAt(b.ms),
+                    })),
+                },
+              ]
+            : []),
           ...(request.mode === "namespace" && request.compare === null && at !== null
             ? [
                 {
@@ -118,7 +164,7 @@ export default function Topology({ page }) {
             : []),
         ]
       : [],
-    [history !== null, at, params],
+    [history !== null, at, params, bookmarkList.data],
   );
   // The namespace list, when no namespace is picked: object counts from the name index.
   const names = useApi(base && request.mode === "pick" ? `${base}/names` : null, { refreshMs: REFRESH_MS, live: GRAPH_KINDS });
@@ -188,6 +234,21 @@ export default function Topology({ page }) {
           handleId={HANDLE_ID}
           compareFrom={request.compare?.from ?? null}
           onCompare={request.mode === "namespace" ? setCompare : undefined}
+          bookmarks={bookmarks}
+          footer={
+            request.namespace && (
+              <TimeTools
+                clusterId={cluster.id}
+                namespace={request.namespace}
+                at={at}
+                span={exportWindow}
+                bookmarks={bookmarks}
+                onChanged={bookmarkList.reload}
+                onGo={setAt}
+                bookmarkId={BOOKMARK_ID}
+              />
+            )
+          }
         />
       )}
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   atParam,
+  bookmarksFor,
+  exportHref,
   healthAt,
   momentText,
   momentsOf,
@@ -103,5 +105,26 @@ describe("links into the time machine", () => {
     const p = new URLSearchParams("ns=shop&at=2026-12-07T14:02:00.000Z");
     expect(withCompare(p, t(0)).get("from")).toBe("2026-12-07T14:00:00.000Z");
     expect(withCompare(withCompare(p, t(0)), null).has("from")).toBe(false);
+  });
+});
+
+describe("bookmarks and the export", () => {
+  it("are a namespace's own and the whole cluster's, oldest first", () => {
+    const list = [
+      { id: "a", namespace: "shop", name: "deploy", at: "2026-12-07T14:02:00Z" },
+      { id: "b", namespace: "blog", name: "other", at: "2026-12-07T13:00:00Z" },
+      { id: "c", name: "outage", at: "2026-12-07T12:00:00Z" },
+    ];
+    expect(bookmarksFor(list, "shop").map((b) => [b.id, b.ms])).toEqual([
+      ["c", Date.UTC(2026, 11, 7, 12)],
+      ["a", t(2)],
+    ]);
+    expect(bookmarksFor(undefined, "shop")).toEqual([]);
+  });
+  it("export a window up to a moment or now", () => {
+    expect(exportHref("lab", "shop", t(0), t(2))).toBe(
+      "/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z&to=2026-12-07T14%3A02%3A00.000Z",
+    );
+    expect(exportHref("lab", "shop", t(0), null)).toBe("/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z");
   });
 });

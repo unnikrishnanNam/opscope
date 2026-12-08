@@ -198,3 +198,40 @@
   background: var(--surface);
   border-color: var(--signal);
 }
+
+/* Bookmarks: a flag above the bar at each one's moment. */
+.scrubber-flags {
+  position: relative;
+  height: 18px;
+  margin: 0 0 -4px;
+  padding: 0;
+  list-style: none;
+}
+
+.scrubber-flags li {
+  position: absolute;
+  top: 0;
+  width: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.scrubber-flag {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.scrubber-flag:hover,
+.scrubber-flag-here {
+  color: var(--signal);
+}
+
+.scrubber-flag:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

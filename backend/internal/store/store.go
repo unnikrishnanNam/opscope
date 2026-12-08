@@ -83,6 +83,13 @@ type Store interface {
 	// new history's first lists are all recorded; before that, what was
 	// already in the cluster is only partly there.
 	MarkComplete(ctx context.Context, cluster string, at time.Time) error
+	// Bookmarks lists a cluster's bookmarks, oldest moment first
+	// (docs/design/time-machine.md, M6).
+	Bookmarks(ctx context.Context, cluster string) ([]Bookmark, error)
+	// SetBookmark adds a bookmark, or replaces the one with its ID.
+	SetBookmark(ctx context.Context, b Bookmark) error
+	// DeleteBookmark removes one; ErrNotFound when there's none.
+	DeleteBookmark(ctx context.Context, cluster, id string) error
 	// Pin keeps a version through retention (a workload's last known
 	// good), or lets it go again.
 	Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error
@@ -283,6 +290,18 @@ type ChangeQuery struct {
 	Text   string
 	Limit  int    // 0 means DefaultLimit; at most MaxLimit
 	Cursor string // from the previous page's Next
+}
+
+// Bookmark is a name for a moment in a cluster's history, for a
+// namespace or ("") the whole cluster. Retention keeps it; it says the
+// moment is gone once history no longer reaches it.
+type Bookmark struct {
+	Cluster   string    `json:"cluster"`
+	ID        string    `json:"id"`
+	Namespace string    `json:"namespace,omitempty"`
+	Name      string    `json:"name"`
+	At        time.Time `json:"at"`
+	Created   time.Time `json:"created"`
 }
 
 // ObjectsQuery picks the objects ObjectsAt returns. Zero fields don't

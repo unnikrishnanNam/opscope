@@ -30,8 +30,7 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-08):** M5 done: two moments compared on the map, in its list view and in words. M6
-is next.
+**Status (2026-12-08):** M6 done: bookmarks and the post-mortem export. M7, the release, is next.
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -505,11 +504,11 @@ Goal: what changed between two moments, on the map and in words.
 
 Goal: moments can be named and a window taken away.
 
-- [ ] Bookmarks: migration 004's table, `storetest`, the endpoints, flags on the scrubber, the
-      palette's "Go to bookmark…"
-- [ ] The export: the endpoint, "Export this window", `opscope.postmortem/v1`
-- [ ] The no-values test covers the export
-- [ ] On the scenario cluster: every scenario's breaking moment is visible on the health strip, and
+- [x] Bookmarks: ~~migration 004's~~ migration 005's table, `storetest`, the endpoints, flags on the
+      scrubber, the palette's "Go to bookmark…"
+- [x] The export: the endpoint, "Export this window", `opscope.postmortem/v1`
+- [x] The no-values test covers the export
+- [x] On the scenario cluster: every scenario's breaking moment is visible on the health strip, and
       its export holds the breaking change
 
 ## Phase M7: Release
@@ -920,3 +919,53 @@ Goal: v1.8.0 is ready to tag.
   (`topologyLink`, `withCompare`, `pairText`), `view.test.js` (`compareOf`, merged edges, no page
   for a removed object).
 - **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests (208) and build.
+
+### M6: Bookmarks and export (2026-12-08)
+
+- **Bookmarks** are a table of their own (migration 005: the bookmarks table, since 004 became
+  transitions' namespace in M3) and three endpoints: list, add (`{name, namespace, at}`), remove.
+  - They're in the conformance suite, and removing a cluster removes its bookmarks.
+  - Since anyone who can open Opscope may write them, the server holds them to a name of 1–100
+    characters, a namespace's name or none, a moment that has happened, and 500 a cluster. The ID
+    is random, made by the server.
+- **On the page,** the bar has a flag over each bookmark of the namespace or the whole cluster;
+  each is a button that goes to its moment.
+  - Under the bar, "Bookmark this moment" opens a short form for the name (Enter keeps it, Escape
+    cancels).
+  - "Bookmarks (n)" lists them with Go and Remove.
+  - Palette: "Bookmark this moment", and "Go to bookmark…" with each one under "Bookmarks".
+- **The export** is `GET /export?namespace=&from=&to=`, a download named for the cluster, the
+  namespace and the window (`opscope.postmortem/v1`).
+  - It holds:
+    - the namespace's objects as history kept them at the window's start
+    - the changes in the window with their diffs, oldest first, at most 5,000
+    - the health transitions, the signals open at some moment of it, and the gaps
+    - notes on what history doesn't keep
+  - A ConfigMap's or Secret's data is its keys, each "(value not kept)" (`changes.Masked`), so
+    the hashes history keeps of values don't leave the store either.
+  - "Export …" under the bar covers the two moments compared, or the bar's range up to now; the
+    button says which.
+- **The no-values test** for the export (`TestExportHoldsNoValues`) runs a Secret and a ConfigMap
+  with known values through the collector's trim and the ledger's `Describe` into the store, as
+  the ledger records them. It then searches the exported file for the values, plain and base64,
+  and for every hash the store keeps of them. Without the masking it finds four of the hashes.
+- **Checked on the kind cluster:**
+  - Bookmarked 17:52:05 in `changes-test` as "before changes.sh": its flag appeared, and the
+    palette's "Go to bookmark…" went back to it from now.
+  - The export of `changes-test` from there to 18:00 holds the namespace's 12 objects, the
+    ConfigMaps' and the Secret's keys as placeholders, the 42 changes with every one `changes.sh`
+    made (memory limit, bad tag, Helm's ConfigMap edit, the restart, Argo CD's selector, the
+    scale-up, the Secret key) with their actors, and the Service's open signal. Its only long hex
+    strings are the IDs of changes and signals.
+  - Every scenario namespace's breaking moment shows on its health strip. `changes-test` turns
+    amber at 17:55, two minutes after Argo CD broke the selector (the detector's wait).
+    `issues-test`, `workloads-test`, `rollouts-test` and `storage-test` were applied broken, and are
+    failing or degraded from their first minute.
+  - An export from 17:52:01.61, `tm`'s first moment, has an empty state: that history is from
+    before M4 marked histories whole, and its first minute is partial (see M4's notes).
+- **Tests:** `storetest`'s `Bookmarks`; `server`'s `TestBookmarks` (adding, listing, the limits,
+  removing, no store) and `TestExportHoldsNoValues` (also the file's name, its shape and its
+  errors); `scrubberRequest.test.js` (`bookmarksFor`, `exportHref`).
+- **Docs:** `docs/api.md` describes the bookmarks and the export. The deployment guide's "history
+  without login" gets bookmarks and the export in M7, with the rest of the release's docs.
+- **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests and build.
