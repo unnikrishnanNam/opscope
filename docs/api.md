@@ -54,12 +54,12 @@ or "turned off" from an error:
 ```json
 {
   "status": "ok",
-  "version": "v1.7.0",
+  "version": "v1.8.0",
   "store": {
     "backend": "embedded",
     "state": "ok",
     "path": "/data/opscope.db",
-    "schema": 1,
+    "schema": 5,
     "size": 4194304,
     "filesystem": 1063256064,
     "since": "2026-12-05T10:00:00Z",

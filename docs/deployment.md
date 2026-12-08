@@ -56,7 +56,7 @@ The manifests in each release tag use that release's published image, so you can
 straight from GitHub:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/opscope.yaml
 ```
 
 From a clone of the repository, apply `deploy/kubernetes/opscope.yaml` the same way. Apply the file,
@@ -125,7 +125,11 @@ crash-looping), also sharing the objects. The Change log remembers each object's
 number and a hash of it: about 3 MiB per 10,000 objects.
 
 On top of that copy and the graph, the process needs about 25 MiB, and the history store about
-20 MiB more (its page cache, measured with 100 MB of history). Go's garbage collector also lets memory grow
+20 MiB more (its page cache, measured with 100 MB of history). The [time machine](#the-time-machine)
+keeps the maps of the past it has drawn, for when someone goes back to the same moment: at most
+32 MiB for every cluster together (about 2.4 KiB per object on a map; a namespace of 1,000
+objects is about 2.5 MiB), then the least recently used go. Drawing one briefly needs a few MiB
+more; a whole cluster of 10,000 objects, about 30. Go's garbage collector also lets memory grow
 to about twice what Opscope holds before it cleans up, unless `GOMEMLIMIT` tells it to work harder
 near a limit. The manifest sets it to 230 MiB, under its 256 MiB limit.
 
@@ -171,6 +175,7 @@ and `container` when it doesn't, which the log warns about at startup).
   history can say "key `LOG_LEVEL` changed". **Never a Secret's or ConfigMap's value.** Without
   Secret access, Secrets aren't read at all.
 - Never log lines.
+- [Bookmarks](#bookmarks-and-the-export): a name for a moment, and when.
 
 ### How much disk
 
@@ -186,13 +191,48 @@ and the rest are small.
 Roughly: a cluster that replaces 1,000 pods a day settles around 35 MB; one with a CronJob that
 starts five pods a minute (7,200 a day), around 230 MB. 1 GiB holds about 10,000 pod replacements
 a day. A workload's last known good version is kept however old it is, until a newer one replaces
-it.
+it. So that the time machine can rebuild any moment of the 14 days, a version is kept until the one
+that replaced it is older than that, not until it is itself: at most one more version of each
+object, about 1 KB, and it doesn't grow over time.
 
 The history never fills its volume: once it reaches 80% of the volume's filesystem, the oldest
 rows go first, and `/api/health` says so (`retained.bySize`). Set `OPSCOPE_HISTORY_MAX_BYTES`
 (such as `500Mi`) for a cap of your own. Some storage classes (local-path, hostPath) give a folder
 on the node rather than a volume of the claim's size; there the 80% is of the node's disk, so set
 `OPSCOPE_HISTORY_MAX_BYTES`.
+
+### The time machine
+
+The Topology page can show a namespace as it was at any moment history keeps, compare two moments,
+and export a window of history as a file. It's drawn from the same history, so it needs the volume
+above and nothing more: no new permission and no extra storage.
+
+- **What a moment shows:** each object as it was then (its metadata and spec, which is what history
+  records), how they connected, and each object's health then. Not what history doesn't keep:
+  status text (so cards show health, not "Running"), EndpointSlices (Services show the pods their
+  selectors pick), Events, or usage.
+- **How far back:** 14 days for most objects, 3 days for pods (`OPSCOPE_HISTORY_DAYS` lengthens the
+  14), and never before history began. Older than the pods' 3 days, a map shows workloads without
+  their pods and says so. If the volume filled and the oldest history went, it goes back as far as
+  what's left is whole.
+- **Gaps:** while Opscope wasn't running or couldn't reach the cluster, it saw nothing. Changes made
+  then are recorded when it noticed them, so a moment inside a gap may show objects as they were
+  before it, and the page says so.
+- **A new history** is whole once Opscope has read every kind once, usually seconds after it
+  starts. The time machine starts there.
+
+### Bookmarks and the export
+
+A **bookmark** is a name for a moment ("before the 14:00 deploy"), for a namespace or the whole
+cluster. Bookmarks are kept in the history store, shared by everyone who can open Opscope, until
+someone removes them; removing a cluster in the UI removes its bookmarks with its history. A
+cluster keeps up to 500.
+
+The **export** is one JSON file for a window of a namespace's history: its objects as history kept
+them at the window's start, every change in the window with what changed and who made it, health
+changes, issues and gaps. It holds what history holds and nothing more: a ConfigMap's or Secret's
+keys, never their values, nor the hashes history keeps of them. Its format is named in the file
+(`opscope.postmortem/v1`) and described in [the API docs](api.md#get-apiclustersidexportnamespacefromto).
 
 ### Without a default StorageClass
 
@@ -292,13 +332,13 @@ warn about certificates expiring within 30 days.
 pod can read every Secret in the cluster, and so can anyone who can reach Opscope. To grant it:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/secrets-access.yaml
 ```
 
 To remove it again:
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/secrets-access.yaml
 ```
 
 The Secrets pages then say that this user isn't allowed to read them.
@@ -362,7 +402,8 @@ To turn it off, remove the setting, and delete `volume-usage.yaml` the same way 
 **Opscope has no login.** Anyone who can open it can read everything it can read, in every cluster
 it knows, and can add or remove clusters in its UI. With the Change log, that includes **what
 changed and when, for as long as history is kept** (14 days by default), not only what is there
-now. That is why:
+now: the time machine shows any moment of it, and anyone can **export** a window of it as a file
+and add or remove **bookmarks**, which everyone else sees. That is why:
 
 - the Docker examples publish the port on `127.0.0.1` only;
 - the Kubernetes Service is `ClusterIP`, reached with `kubectl port-forward`.
@@ -391,8 +432,8 @@ Each release is published to the GitHub Container Registry for `linux/amd64` and
 
 | Tag       | Points to                                         |
 | --------- | ------------------------------------------------- |
-| `v1.7.0`  | That release, never moved                         |
-| `1.7`     | The latest release of that minor version          |
+| `v1.8.0`  | That release, never moved                         |
+| `1.8`     | The latest release of that minor version          |
 | `latest`  | The latest release (pre-releases are never tagged `latest`) |
 
 On a server, pin a version tag, so that a restart never upgrades Opscope by surprise. The commands
@@ -439,6 +480,14 @@ only the chosen context with its cluster and credentials.
 - **Docker:** pull and run the new tag. Saved clusters and the history in the `opscope-data`
   volume are kept.
 
+**From v1.7 to v1.8,** nothing changes in the manifest but the image: no new permissions, settings
+or volumes. At startup Opscope updates its history store in place; a v1.7 started on it afterwards
+runs without history rather than touch it. v1.7 kept history slightly differently: it could delete
+a version that was still current within the 14 days. So for history from before the upgrade, the
+time machine starts at the oldest moment that is still whole, which may be later than when history
+began; history after the upgrade is kept whole. The first minute or so of a history v1.7 began may
+show only part of a namespace: v1.7 didn't wait for every kind to be read before history began.
+
 **From v1.6 to v1.7,** applying `opscope.yaml` adds the `opscope-data` claim and moves `/data` onto
 it, and the Deployment changes to `strategy: Recreate`. Clusters saved in the old `emptyDir` are
 lost with the old pod, as they were whenever it was replaced: add them again. If you already made
@@ -456,11 +505,11 @@ still kept in memory and starts empty after a restart. Each release's notes on
 **In a cluster,** delete the optional roles you applied, then `opscope.yaml`:
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/secrets-access.yaml --ignore-not-found
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/secrets-access.yaml --ignore-not-found
 ```
 
 ```bash
-kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
+kubectl delete -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/opscope.yaml
 ```
 
 Do the same for `volume-usage.yaml` if you applied it. Deleting `opscope.yaml` deletes the

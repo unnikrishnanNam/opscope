@@ -30,7 +30,7 @@ build phases 0–8 or the C, D, G, I, L, P, R, S and T phases. All work happens 
 `feature/time-machine` branch, one commit per phase, as in v1.4 to v1.7. Each phase is reviewed
 before it is committed, and the next phase starts only after that.
 
-**Status (2026-12-08):** M6 done: bookmarks and the post-mortem export. M7, the release, is next.
+**Status (2026-12-08):** done: M0–M7, ready to release as v1.8.0 (the tag is pushed by the maintainer).
 
 **Legend:** `[x]` done · `[ ]` not done yet · `[~]` partly done or changed (see notes)
 
@@ -515,15 +515,15 @@ Goal: moments can be named and a window taken away.
 
 Goal: v1.8.0 is ready to tag.
 
-- [ ] `docs/deployment.md`: what the time machine shows and from what, how far back, the cache's
+- [x] `docs/deployment.md`: what the time machine shows and from what, how far back, the cache's
       memory, bookmarks and export under "history without login"
-- [ ] README features and screenshots; `CONTRIBUTING.md` (what to do when a kind should appear at T)
-- [ ] Fixes from v1.7 and housekeeping: Dependabot's open actions update (#26), branches merged long
-      ago pruned
-- [ ] Bugs found on the way fixed, one commit each
-- [ ] Every check CI runs: `make test`, `go vet`, `gofmt`, the frontend build, `make docker-build`
-- [ ] Image tag in `deploy/kubernetes/opscope.yaml` and the manifest URLs set to v1.8.0
-- [ ] Status line, design record table, release notes drafted (the tag is pushed by the maintainer)
+- [x] README features and screenshots; `CONTRIBUTING.md` (what to do when a kind should appear at T)
+- [~] Fixes from v1.7 and housekeeping: Dependabot's open actions update (#26), branches merged long
+      ago pruned (see notes: left to the maintainer)
+- [x] Bugs found on the way fixed, one commit each (none in M7)
+- [x] Every check CI runs: `make test`, `go vet`, `gofmt`, the frontend build, `make docker-build`
+- [x] Image tag in `deploy/kubernetes/opscope.yaml` and the manifest URLs set to v1.8.0
+- [x] Status line, design record table, release notes drafted (the tag is pushed by the maintainer)
 
 ## Not in this release
 
@@ -969,3 +969,49 @@ Goal: v1.8.0 is ready to tag.
 - **Docs:** `docs/api.md` describes the bookmarks and the export. The deployment guide's "history
   without login" gets bookmarks and the export in M7, with the rest of the release's docs.
 - **Checks:** `go vet`, `gofmt`, `go test ./...`, the frontend's tests and build.
+
+### M7: Release (2026-12-08)
+
+- **Memory, measured** on the real server against the kind cluster, before writing it down: 86 MiB
+  resident at rest, 118 MiB after 360 namespace moments, 124 MiB after whole-cluster moments and
+  comparisons. The cache's own heap is 25.6 MiB (about 2.4 KiB a node), under its 32 MiB cap; the
+  rest is the garbage collector's slack, which the manifest's `GOMEMLIMIT` bounds.
+- **`docs/deployment.md`:**
+  - "The time machine": what a moment shows and doesn't, how far back, gaps, when a new history is
+    whole.
+  - "Bookmarks and the export"; Memory gains the cache; Disk says a version is kept until the
+    one that replaced it is older than the window (at most one extra version, about 1 KB, per
+    object).
+  - Giving people access adds the export and bookmarks to "history without login".
+  - Upgrading from v1.7: only the image changes; the store is updated in place and a v1.7 started
+    on it afterwards runs without history; the time machine starts at the oldest whole moment, and
+    the first minute of a history v1.7 began may be partial.
+- **README:** the time machine in Features (with compare, bookmarks, export and the ways in), the
+  palette's commands and the bar's keys, bookmarks and the export under Security, and two
+  screenshots in both themes: a namespace at a moment, and a comparison.
+- **The screenshots** come from the v1.8.0 build on `opscope-tm`, after playing `changes.sh` in a
+  namespace of its own, `shop`, then two more changes a few minutes apart (Argo CD putting the
+  selector back, Helm adding an env var to `worker`), so the last hour's bar has a story. Headless
+  Chrome at 1440 × 900 at 2×, scaled to 1600 × 1000, as for v1.7.
+  - The first try was at 15:16:30, 43 seconds after the selector broke: the Service wasn't marked
+    yet, since the detector waits before it raises "selector matches nothing". The shot is at
+    15:18:00, inside the amber stretch.
+  - The comparison, from just before `changes.sh` to now, finds 10 added, 5 removed, 6 changed.
+- **`CONTRIBUTING.md`:** `internal/state` in the layout, and "Making a kind appear on the map in the
+  past": recorded (`notRecorded` in the ledger and in `graph/past.go`), noise rules, `Decode` and
+  `withData`, builders reading spec and metadata only, `crossNamespace`, and the two tests that
+  check it.
+- **Versions:** the manifest's image, the manifest URLs in the README and the deployment guide, the
+  image tag table, the bug report's placeholder and `docs/api.md`'s health example (which also
+  showed schema 1; it's 5) are v1.8.0. `check-manifest-tag.sh v1.8.0` passes.
+- **Checks:** `go vet` (also with `GOOS=linux`), `gofmt`, `go test ./...`, `go test -race ./...`,
+  `npm ci`, the frontend's tests (210) and build (the main bundle 471 kB, the Topology chunk 63 kB),
+  and `make docker-build VERSION=v1.8.0`: the image (58 MB) answers `/api/health` with `v1.8.0`,
+  schema 5.
+- **Left to the maintainer:**
+  - Dependabot's #26 (two actions updates, its checks green) is a merge on GitHub.
+  - Fifteen local branches are merged into `main` (fourteen also on GitHub).
+  - `npm audit` reports two high advisories in Vite 8.3.2 and its `launch-editor`, both in the dev
+    server only; the built files don't contain it. `npm audit fix` moves Vite to 8.4.2 and also
+    react-router 8.4 to 8.5, so it's a change of its own.
+
