@@ -34,6 +34,9 @@ type fakeFeed struct {
 	// caches by cluster and resource; a resource that's missing isn't
 	// cached (still listing).
 	caches map[string]map[string][]runtime.Object
+	// listed, when set, is the kinds the collector has got to so far: one
+	// that has only just started lists none.
+	listed []string
 }
 
 func newFeed() *fakeFeed {
@@ -52,6 +55,9 @@ func (f *fakeFeed) Modes(cluster string) (collector.Status, bool) {
 	}
 	s := collector.Status{Enabled: true}
 	for _, r := range []string{"namespaces", "deployments", "replicasets", "pods", "configmaps", "secrets", "events"} {
+		if f.listed != nil && !slices.Contains(f.listed, r) {
+			continue
+		}
 		_, cached := kinds[r]
 		mode := collector.ModeWatch
 		if r == "secrets" && !cached {
@@ -205,6 +211,12 @@ func TestLedgerRecordsChangesAfterAFirstList(t *testing.T) {
 	if cs := h.changes(); len(cs) != 0 {
 		t.Fatalf("a first list isn't changes: %+v", cs)
 	}
+	// Once every kind's first list is recorded, history is whole from then:
+	// not before the first version.
+	h.waitFor("history to be whole", func() bool {
+		cs, err := h.db.CompleteSince(context.Background(), "c1")
+		return err == nil && !cs[store.ClassChanges].Before(h.versions("d1")[0].Seen)
+	})
 
 	before, after := dep("d1", "web:1", "10", 2), dep("d1", "web:2", "11", 2)
 	feed.set("c1", "deployments", after.DeepCopy())
@@ -233,6 +245,36 @@ func TestLedgerRecordsChangesAfterAFirstList(t *testing.T) {
 		rec, err := h.db.Cluster(context.Background(), "c1")
 		return err == nil && rec.Fingerprint == "ks-1"
 	})
+}
+
+// A new history is whole only once every kind has its first list: not
+// while one is still listing.
+func TestLedgerMarksHistoryWholeAfterTheFirstLists(t *testing.T) {
+	feed := newFeed()
+	feed.set("c1", "namespaces", namespace("kube-system", "ks-1"))
+	feed.set("c1", "configmaps")
+	feed.listed = []string{"namespaces", "configmaps", "deployments"} // deployments still on its first list
+	h := start(t, feed, t.TempDir())
+	defer h.stop()
+	whole := func() time.Time {
+		cs, err := h.db.CompleteSince(context.Background(), "c1")
+		rec, _ := h.db.Cluster(context.Background(), "c1")
+		if err != nil || !cs[store.ClassChanges].After(rec.Since) {
+			return time.Time{}
+		}
+		return cs[store.ClassChanges]
+	}
+	h.waitFor("the history to begin", func() bool { _, err := h.db.Cluster(context.Background(), "c1"); return err == nil })
+	time.Sleep(300 * time.Millisecond)
+	if !whole().IsZero() {
+		t.Fatal("history was whole while a kind was still on its first list")
+	}
+	listed := time.Now()
+	feed.set("c1", "deployments", dep("d1", "web:1", "10", 2))
+	h.waitFor("history to be whole, and d1's first version", func() bool { return !whole().IsZero() && len(h.versions("d1")) == 1 })
+	if w := whole(); w.Before(listed) || w.Before(h.versions("d1")[0].Seen) {
+		t.Errorf("whole from %v, before the last first list (%v)", w, listed)
+	}
 }
 
 func TestLedgerReconcilesAfterARestart(t *testing.T) {

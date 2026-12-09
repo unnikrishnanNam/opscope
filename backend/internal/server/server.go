@@ -65,6 +65,11 @@ func New(cfg Config, manager *clusters.Manager, live *collector.Set, graphs grap
 	// One object's history, and two of its versions side by side.
 	mux.HandleFunc("GET /api/clusters/{id}/history", getHistory(manager, live, graphs, cfg))
 	mux.HandleFunc("GET /api/clusters/{id}/history/diff", getHistoryDiff(manager, cfg))
+	// The time machine's bookmarks, and a window of history as one file.
+	mux.HandleFunc("GET /api/clusters/{id}/bookmarks", listBookmarks(manager, cfg))
+	mux.HandleFunc("POST /api/clusters/{id}/bookmarks", addBookmark(manager, cfg))
+	mux.HandleFunc("DELETE /api/clusters/{id}/bookmarks/{bookmark}", deleteBookmark(manager, cfg))
+	mux.HandleFunc("GET /api/clusters/{id}/export", exportWindow(manager, cfg))
 
 	// Every object's name, for the command palette (also beats {resource}).
 	mux.HandleFunc("GET /api/clusters/{id}/names", listNames(manager, live))

@@ -8,7 +8,13 @@ import { ChangesIcon } from "../components/icons.jsx";
 import { age } from "../format.js";
 import { detailPath } from "../sections.js";
 import { historyLink, pickedVersions } from "./historyRequest.js";
+import { topologyLink } from "./scrubberRequest.js";
+import { GRAPH_KINDS, objectParam } from "./topologyRequest.js";
 import "./HistoryTab.css";
+
+// The kinds the Topology page can draw an object of (the time machine's
+// "Map at this version").
+const GRAPHED = new Set(GRAPH_KINDS.filter((k) => k !== "endpointslices"));
 
 // HistoryTab: one object's history on its detail page (tab 5): two of its
 // versions side by side, then every version with its change, its health
@@ -76,7 +82,16 @@ export default function HistoryTab({ history: h, cluster, page, namespace, name,
 
       <Compare h={h} cluster={cluster} page={page} namespace={namespace} name={name} picked={picked} uid={uid} />
 
-      <HistoryTimeline history={h} picked={picked} onPick={pick} />
+      <HistoryTimeline
+        history={h}
+        picked={picked}
+        onPick={pick}
+        mapLink={
+          GRAPHED.has(page.resource)
+            ? (v) => topologyLink(cluster.id, { object: objectParam(page.resource, namespace, name), at: Date.parse(v.seen) }, search)
+            : undefined
+        }
+      />
     </div>
   );
 }

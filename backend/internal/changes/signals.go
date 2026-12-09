@@ -62,7 +62,7 @@ func (l *Ledger) transition(h bus.HealthChanged) {
 	if c == nil || c.deleting {
 		return
 	}
-	t := store.Transition{Cluster: h.Cluster, UID: h.UID, From: h.From, To: h.To, At: h.At, Signals: h.Signals}
+	t := store.Transition{Cluster: h.Cluster, UID: h.UID, Namespace: h.Namespace, From: h.From, To: h.To, At: h.At, Signals: h.Signals}
 	if c.health != nil {
 		c.health[h.UID] = t
 	}
@@ -199,4 +199,28 @@ func signalOf(o store.Occurrence) signals.Signal {
 		_ = json.Unmarshal(o.Evidence, &s.Evidence)
 	}
 	return s
+}
+
+func (h history) HealthAt(ctx context.Context, cluster string, at time.Time) (map[string]signals.Health, error) {
+	ts, err := h.store.Transitions(ctx, store.TransitionQuery{Cluster: cluster, Until: at, Limit: transitionsLimit})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]signals.Health{}
+	for _, t := range ts { // oldest first: the last one by then stays
+		out[t.UID] = signals.Health{State: t.To, Since: t.At, Signals: slices.Clone(t.Signals)}
+	}
+	return out, nil
+}
+
+func (h history) OpenAt(ctx context.Context, cluster string, at time.Time) ([]signals.Signal, error) {
+	occ, err := h.store.Occurrences(ctx, store.OccurrenceQuery{Cluster: cluster, OpenAt: at, Limit: transitionsLimit})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]signals.Signal, 0, len(occ))
+	for _, o := range occ {
+		out = append(out, signalOf(o))
+	}
+	return out, nil
 }

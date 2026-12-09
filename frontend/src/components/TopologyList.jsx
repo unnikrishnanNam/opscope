@@ -5,7 +5,7 @@ import { layout } from "../graph/layout.js";
 import { cardKind, pageOf } from "../graph/view.js";
 import { nsQuery } from "../sections.js";
 import HealthBadge from "./HealthBadge.jsx";
-import { gapTag, statusText, troubleOf } from "./TopologyGraph.jsx";
+import { COMPARED, gapTag, statusText, troubleOf } from "./TopologyGraph.jsx";
 import "./TopologyList.css";
 
 // TopologyList is a map as text: the same columns in the same order, each
@@ -59,10 +59,22 @@ function Item({ n, view, nodes, focus, clusterId, search }) {
     if (e.from !== n.id) continue;
     const words = relation(e.kind, true);
     if (!needs.has(words)) needs.set(words, []);
-    needs.get(words).push(nodes.get(e.to));
+    needs.get(words).push({ ...nodes.get(e.to), edgeCompare: e.compare });
   }
+  // Comparing two moments: what differs about it, in words.
+  const compared = COMPARED[n.compare];
+  const differs = n.compareNote ?? (n.compare === "changed" && n.changed?.length ? `What differs: ${n.changed.join(", ")}` : null);
   return (
-    <li className={`topo-list-item topo-list-${n.presence} ${n.id === focus ? "topo-list-focus" : ""}`}>
+    <li
+      className={[
+        "topo-list-item",
+        `topo-list-${n.presence}`,
+        n.id === focus && "topo-list-focus",
+        compared && `topo-list-compare-${n.compare}`,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <div className="topo-list-head">
         <Icon size={16} className="topo-list-icon" />
         <span className="topo-list-kind">{n.pods ? `${cardKind(n)} of ${n.pods.ownerKind}` : n.kind}</span>
@@ -70,6 +82,7 @@ function Item({ n, view, nodes, focus, clusterId, search }) {
           <Name n={n} clusterId={clusterId} search={search} />
         </span>
         {n.namespace && <span className="topo-list-ns">{n.namespace}</span>}
+        {compared && <span className={`topo-list-tag topo-list-tag-${n.compare}`}>{compared}</span>}
         {tag && (
           <span className="topo-list-tag">
             <tag.Icon size={12} />
@@ -80,7 +93,8 @@ function Item({ n, view, nodes, focus, clusterId, search }) {
         {troubleOf(n) && <HealthBadge health={n.health} />}
       </div>
       {status && <p className="topo-list-status">{status}</p>}
-      {n.pods && <p className="topo-list-members">{n.pods.members.map((p) => `${p.name} (${p.status || "Unknown"})`).join(", ")}</p>}
+      {differs && <p className="topo-list-status">{differs}</p>}
+      {n.pods && <p className="topo-list-members">{n.pods.members.map(memberText).join(", ")}</p>}
       {needs.size > 0 && (
         <ul className="topo-list-needs">
           {[...needs].map(([words, others]) => (
@@ -92,6 +106,7 @@ function Item({ n, view, nodes, focus, clusterId, search }) {
                   <span className={`topo-list-other topo-list-other-${o.presence}`}>
                     {cardKind(o)} {o.name}
                     {o.presence !== "present" && ` (${gapTag(o).label.toLowerCase()})`}
+                    {(o.edgeCompare === "added" || o.edgeCompare === "removed") && ` (${o.edgeCompare})`}
                   </span>
                 </span>
               ))}
@@ -101,6 +116,13 @@ function Item({ n, view, nodes, focus, clusterId, search }) {
       )}
     </li>
   );
+}
+
+// memberText is one pod of a group: its name, with what it is compared
+// between two moments, else its status. A pod of the past has no status.
+function memberText(p) {
+  const word = COMPARED[p.compare]?.toLowerCase() ?? p.status;
+  return word ? `${p.name} (${word})` : p.name;
 }
 
 // Name links to the object's page, or for a group of pods to their

@@ -1,5 +1,5 @@
 // Package storetest is the conformance suite every store backend runs, so
-// the embedded store and Postgres (v1.8) can't drift apart. A backend's
+// the embedded store and Postgres (v1.9) can't drift apart. A backend's
 // tests call Run with a function that opens a fresh, empty store.
 package storetest
 
@@ -35,6 +35,11 @@ func Run(t *testing.T, open Open) {
 		{"Named", named},
 		{"Latest", latest},
 		{"Pin", pin},
+		{"ObjectsAt", objectsAtMoments},
+		{"CompleteSince", completeSince},
+		{"Bookmarks", bookmarks},
+		{"WindowStaysWholeByAge", windowStaysWholeByAge},
+		{"WindowStaysWholeBySize", windowStaysWholeBySize},
 		{"Gaps", gaps},
 		{"Transitions", transitions},
 		{"Occurrences", occurrences},
@@ -458,8 +463,11 @@ func transitions(t *testing.T, s store.Store) {
 	write(t, s, store.Batch{Transitions: []store.Transition{
 		{Cluster: "c1", UID: "u1", From: "healthy", To: "failing", At: at(0), Signals: []string{"s1", "s2"}},
 		{Cluster: "c1", UID: "u1", From: "failing", To: "healthy", At: at(time.Hour)},
-		{Cluster: "c1", UID: "u2", From: "healthy", To: "degraded", At: at(30 * time.Minute), Signals: []string{"s3"}},
+		{Cluster: "c1", UID: "u2", Namespace: "shop", From: "healthy", To: "degraded", At: at(30 * time.Minute), Signals: []string{"s3"}},
 	}})
+	if shop, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Namespace: "shop"}); len(shop) != 1 || shop[0].UID != "u2" || shop[0].Namespace != "shop" {
+		t.Errorf("in shop: %+v", shop)
+	}
 	all, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"})
 	if len(all) != 3 || all[1].UID != "u2" || !slices.Equal(all[0].Signals, []string{"s1", "s2"}) || all[2].Signals != nil {
 		t.Errorf("all: %+v", all)
@@ -471,6 +479,20 @@ func transitions(t *testing.T, s store.Store) {
 	until, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Until: at(30 * time.Minute)})
 	if len(until) != 2 {
 		t.Errorf("until 30m: %+v", until)
+	}
+	// Two transitions of one object in one millisecond: the second moves
+	// the first on, and back where it started there was none.
+	write(t, s, store.Batch{Transitions: []store.Transition{
+		{Cluster: "c1", UID: "u3", From: "failing", To: "healthy", At: at(2 * time.Hour)},
+		{Cluster: "c1", UID: "u3", From: "healthy", To: "failing", At: at(2 * time.Hour)},
+		{Cluster: "c1", UID: "u4", From: "failing", To: "healthy", At: at(2 * time.Hour)},
+	}})
+	write(t, s, store.Batch{Transitions: []store.Transition{
+		{Cluster: "c1", UID: "u4", From: "healthy", To: "degraded", At: at(2 * time.Hour), Signals: []string{"s4"}},
+	}})
+	same, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Since: at(2 * time.Hour)})
+	if len(same) != 1 || same[0].UID != "u4" || same[0].From != "failing" || same[0].To != "degraded" || same[0].Signals[0] != "s4" {
+		t.Errorf("two in one millisecond: %+v", same)
 	}
 	limited, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1", Limit: 1})
 	if len(limited) != 1 || limited[0].UID != "u1" {
@@ -517,6 +539,31 @@ func occurrences(t *testing.T, s store.Store) {
 	since, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", Since: at(90 * time.Minute)})
 	if len(since) != 1 || !since[0].Resolved.IsZero() {
 		t.Errorf("resolved since 90m or open: %+v", since)
+	}
+	// Open at a moment: the first occurrence ran from 0 to 1h, the second
+	// from 2h on.
+	for _, tc := range []struct {
+		at   time.Time
+		want []time.Time // when the ones open then opened
+	}{
+		{at(-time.Minute), nil},
+		{at(0), []time.Time{at(0)}},
+		{at(30 * time.Minute), []time.Time{at(0)}},
+		{at(time.Hour), nil}, // resolved at that moment
+		{at(90 * time.Minute), nil},
+		{at(3 * time.Hour), []time.Time{at(2 * time.Hour)}},
+	} {
+		got, err := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", OpenAt: tc.at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened []time.Time
+		for _, o := range got {
+			opened = append(opened, o.Opened)
+		}
+		if !reflect.DeepEqual(opened, tc.want) {
+			t.Errorf("open at %v: %v, want %v", tc.at, opened, tc.want)
+		}
 	}
 	byUID, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1", UID: "p1", Limit: 1})
 	if len(byUID) != 1 {
@@ -611,7 +658,7 @@ func retainByAge(t *testing.T, s store.Store) {
 		},
 		Versions: []store.Version{
 			version("d", 1, old, `{}`), version("d", 2, old.Add(time.Hour), `{}`), // 2 is d's newest: kept
-			version("e", 1, old, `{}`), version("e", 2, recent, `{}`), // 1 goes
+			version("e", 1, old, `{}`), version("e", 2, recent, `{}`), // 1 was current inside the window: kept
 			version("gone", 1, old, `{}`), gone, // deleted long ago: both go
 			pinned, version("lkg", 2, old.Add(time.Hour), `{}`), // 1 is pinned: kept
 		},
@@ -622,6 +669,8 @@ func retainByAge(t *testing.T, s store.Store) {
 		Transitions: []store.Transition{
 			{Cluster: "c1", UID: "u", From: "healthy", To: "failing", At: now.Add(-40 * day)},
 			{Cluster: "c1", UID: "u", From: "failing", To: "healthy", At: old},
+			// d's health last changed 40 days ago; d still exists, so it stays.
+			{Cluster: "c1", UID: "d", From: "failing", To: "healthy", At: now.Add(-40 * day)},
 		},
 		Occurrences: []store.Occurrence{
 			{Cluster: "c1", Signal: "resolved-long-ago", Resource: ref("p", "pods", "ns", "p"), Type: "t", Severity: "info",
@@ -645,21 +694,24 @@ func retainByAge(t *testing.T, s store.Store) {
 			kept[uid] = append(kept[uid], v.Version)
 		}
 	}
-	if want := map[string][]int{"d": {2}, "e": {2}, "lkg": {1, 2}}; !reflect.DeepEqual(kept, want) {
+	if want := map[string][]int{"d": {2}, "e": {1, 2}, "lkg": {1, 2}}; !reflect.DeepEqual(kept, want) {
 		t.Errorf("versions kept: %v, want %v", kept, want)
 	}
 	if gs, _ := s.Gaps(ctx, "c1", time.Time{}, time.Time{}); len(gs) != 1 {
 		t.Errorf("gaps kept: %+v", gs)
 	}
-	if ts, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"}); len(ts) != 1 {
+	// u has no versions, so its transition from 40 days ago goes; the one
+	// from 20 days ago is inside the 30-day window. d's only transition is
+	// its health now, however old.
+	if ts, _ := s.Transitions(ctx, store.TransitionQuery{Cluster: "c1"}); len(ts) != 2 || ts[0].UID != "d" || ts[1].UID != "u" {
 		t.Errorf("transitions kept: %+v", ts)
 	}
 	if os, _ := s.Occurrences(ctx, store.OccurrenceQuery{Cluster: "c1"}); len(os) != 1 || os[0].Signal != "open-for-ever" {
 		t.Errorf("occurrences kept: %+v", os)
 	}
-	// 2 changes, 4 versions, 1 gap, 1 transition, 1 occurrence.
-	if r.ByAge != 9 || r.BySize != 0 {
-		t.Errorf("Retained: %+v, want 9 by age", r)
+	// 2 changes, 3 versions, 1 gap, 1 transition, 1 occurrence.
+	if r.ByAge != 8 || r.BySize != 0 {
+		t.Errorf("Retained: %+v, want 8 by age", r)
 	}
 }
 

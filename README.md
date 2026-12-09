@@ -12,8 +12,8 @@ https://github.com/user-attachments/assets/68c13ac5-ac03-4cff-af9e-cf6c682194e9
 *A 48-second tour of Opscope and its command palette.*
 
 Opscope answers the everyday questions about a cluster in a browser: is anything unhealthy, why is
-this pod restarting, what changed before it broke, what does this Service route to, what did that
-job log. It shows nodes,
+this pod restarting, what changed before it broke, what did this namespace look like an hour ago,
+what does this Service route to, what did that job log. It shows nodes,
 workloads, configuration, networking, events, logs and live resource usage, across as many clusters
 as you connect, and finds any of it from one search box.
 
@@ -48,6 +48,16 @@ machine or inside the cluster it shows.
   degraded say so. Selecting a card lists what it needs and what needs it, each a link to that
   object's page. The map updates live and also comes as a list, for the keyboard and screen
   readers.
+- **Time machine:** a bar under the map goes back in time. Drag it, or step from change to change
+  with the arrow keys, and the map shows the namespace as it was at that moment, with its health
+  then, read from history (no copies are kept). The bar shows when things changed and when
+  something was failing, and the gaps when Opscope wasn't watching. **Compare** two moments: the
+  map marks what was added, removed and changed between them, and lists it in words with the
+  changes made in between. A link opens the same moment. Ways in: "Compare before and after" on a
+  change, "Map at this version" in an object's History, "Map when this opened" on an issue.
+  **Bookmarks** name a moment for the team ("before the 14:00 deploy"), and **Export** downloads a
+  window of a namespace's history as one JSON file for a post-mortem: its objects at the start, the
+  changes with their diffs, its health, and the gaps, with no Secret or ConfigMap values.
 - **Issues:** what's wrong right now, worst first, in plain words: crash loops, images that can't
   be pulled, pods that can't be scheduled, rollouts that stopped, Services with no ready
   endpoints, routes to Services that don't exist, claims that won't bind, nodes that aren't
@@ -81,8 +91,9 @@ machine or inside the cluster it shows.
   a trend.
 - **Command palette:** press ⌘K (Ctrl+K) to jump to any page, object, namespace or cluster, to ask
   what uses an object ("pods using db-creds") or what runs on a node, to open the issues or the
-  changes of a namespace, and to run what the current page offers, such as a diff against the last
-  known good or copying a read-only kubectl command.
+  changes of a namespace, to go back to a moment, compare it with now or go to a bookmark, and to
+  run what the current page offers, such as a diff against the last known good or copying a
+  read-only kubectl command.
 - **Keyboard shortcuts** for pages and tabs, listed in the app with `?`.
 - **Multiple clusters:** connect clusters from kubeconfig files, the pod's service account, or the
   UI, and switch between them.
@@ -115,7 +126,7 @@ clusters, and cleaning up.
 In the cluster Opscope should show:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.7.0/deploy/kubernetes/opscope.yaml
+kubectl apply -f https://raw.githubusercontent.com/unnikrishnanNam/opscope/v1.8.0/deploy/kubernetes/opscope.yaml
 ```
 
 ```bash
@@ -162,6 +173,8 @@ Press ⌘K (Ctrl+K on Windows and Linux), or the search box in the top bar, and 
 - what the current page offers: open a tab, copy the name, the YAML or a kubectl command (`get`,
   `describe`, `logs`; read-only commands only), follow logs, go to the owner or the node, show the
   object in the topology, diff a failing workload against its last known good
+- on the Topology page: "Topology at a moment…", "Back to now", "Compare with now", "Bookmark this
+  moment" and "Go to bookmark…"
 
 Enter runs the highlighted command, ⌘/Ctrl+Enter opens a link in a new tab, and Escape clears the
 search, then closes the palette. Recently used commands come first when nothing is typed.
@@ -175,14 +188,18 @@ search, then closes the palette. Recently used commands come first when nothing 
 | `/`                          | Filter the current list                               |
 | `?`                          | Every shortcut available on the current page          |
 
-Shortcuts are ignored while you type in a field.
+Shortcuts are ignored while you type in a field. On the time machine's bar, ← and → step to the
+previous and next change (with Shift, a little further), Home goes to the oldest moment kept and End
+back to now.
 
 ## Security
 
 - **Read-only access.** Opscope uses only `get`, `list` and `watch`, and the Kubernetes manifests
   grant nothing more. See [Permissions](docs/deployment.md#permissions).
 - **No login.** Anyone who can open Opscope can read everything it can read, and with the Change
-  log, what changed and when for as long as history is kept. Keep it on `127.0.0.1`, reach it
+  log and the time machine, what changed and when for as long as history is kept, and can export a
+  window of it. Anyone can also add and remove bookmarks, which Opscope keeps in its own store
+  (never in a cluster). Keep it on `127.0.0.1`, reach it
   through `kubectl port-forward` in a cluster, or put an authenticating proxy in front of it. See
   [Giving people access](docs/deployment.md#giving-people-access).
 - **Secrets** are listed by key name only. A value is fetched only when you choose "Reveal" on one
@@ -214,6 +231,8 @@ Shortcuts are ignored while you type in a field.
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/pods-dark.png"><img src="docs/screenshots/pods-light.png" alt="The pods list, with status, readiness, restarts and live usage"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/pod-dark.png"><img src="docs/screenshots/pod-light.png" alt="A crash-looping pod's detail page: facts, containers and conditions"></picture> |
 | **Topology of a namespace** | **Around one object** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/topology-dark.png"><img src="docs/screenshots/topology-light.png" alt="The Topology map of a namespace: a GatewayClass, Gateway and HTTPRoutes sending traffic to Services, which select the pods of their Deployments"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/topology-object-dark.png"><img src="docs/screenshots/topology-object-light.png" alt="The Topology map of a namespace with its failing and degraded cards marked, and a failing Deployment selected: its panel says it's failing, lists its three issues, links to its page and to the pod it owns, and says which field each connection was read from"></picture> |
+| **Time machine: a namespace at a moment** | **Comparing two moments** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/time-machine-dark.png"><img src="docs/screenshots/time-machine-light.png" alt="The Topology page of a namespace as it was five minutes earlier: the history bar above the map with changes coloured by who made them, a health strip amber where something was degraded, and its handle at the moment shown. A bar says the map shows the namespace as it was then, with Compare with now and Back to now. On the map, the Service is marked Degraded: its selector matches no pods"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/compare-dark.png"><img src="docs/screenshots/compare-light.png" alt="The Topology page comparing a namespace seven minutes ago with now: two handles on the history bar with the stretch between them shaded, and the map marking cards added in green, removed dashed and changed in amber, each with a tag saying which. The worker Deployment was removed and made again, the shop Deployment, Service, ConfigMap and Secret changed, and a new ReplicaSet and its pods were added. Under the map, What's different: 10 added, 5 removed, 6 changed"></picture> |
 | **Issues** | **A failing Deployment's page** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issues-dark.png"><img src="docs/screenshots/issues-light.png" alt="The Issues page of a namespace, worst first: a crash loop open to show what it was read from, with its log showing connection refused, then a route to a missing Service, a Service with no ready endpoints, an image that can't be pulled and more"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/issue-detail-dark.png"><img src="docs/screenshots/issue-detail-light.png" alt="A Deployment's detail page marked Failing, with its two issues first: its rollout stopped, and no replica is ready"></picture> |
 | **Changes** | **Diff vs last known good** |

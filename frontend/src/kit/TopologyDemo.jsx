@@ -1,5 +1,7 @@
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
+import Scrubber from "../components/Scrubber.jsx";
 import TopologyView from "../components/TopologyView.jsx";
+import { scrubberTimelineSample } from "./changeSamples.js";
 import { gapsAnswer, largeAnswer, shopAnswer } from "./topologySamples.js";
 
 // The topology map on /kit, on sample graphs, before any page uses it.
@@ -60,7 +62,87 @@ function Empty() {
   );
 }
 
+// ScrubberAt is the time machine's bar, starting at a moment (null: now).
+// Its moment and range are its own here; on the page they're in the URL.
+function ScrubberAt({ start, width }) {
+  const timeline = useMemo(() => scrubberTimelineSample(), []);
+  const [at, setAt] = useState(start === "now" ? null : Date.parse(timeline.buckets[33].from) + 10 * 60_000);
+  const [from, setFrom] = useState(start === "compare" ? Date.parse(timeline.buckets[29].from) : null);
+  const [range, setRange] = useState("24h");
+  const id = useId();
+  return (
+    <div style={{ maxWidth: width }}>
+      <Scrubber
+        timeline={timeline}
+        at={at}
+        onChange={setAt}
+        range={range}
+        onRange={setRange}
+        subject="shop"
+        handleId={`${id}-handle`}
+        compareFrom={from}
+        onCompare={setFrom}
+      />
+    </div>
+  );
+}
+
+// Compared is the shop map as /graph/compare answers it: a new api pod and
+// ConfigMap, the old web pods gone, the Deployment changed.
+function Compared() {
+  const answer = useMemo(() => {
+    const a = shopAnswer();
+    const mark = (n) => {
+      if (n.name === "settings") return { ...n, compare: "added" };
+      if (n.resource === "pods" && n.name.startsWith("web")) return { ...n, compare: "removed" };
+      if (n.id === "deployments/shop/web") return { ...n, compare: "changed", changed: ["version", "edges"] };
+      return { ...n, compare: "same" };
+    };
+    const nodes = a.nodes.map(mark);
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const edges = a.edges.map((e) => {
+      const c = [byId.get(e.from)?.compare, byId.get(e.to)?.compare];
+      return { ...e, compare: c.includes("added") ? "added" : c.includes("removed") ? "removed" : "same" };
+    });
+    return { ...a, built: "history", nodes, edges };
+  }, []);
+  return <TopologyView answer={answer} clusterId="kit" label="Map of shop, compared" height={560} fitKey="compared" keepPlaces />;
+}
+
 export const topologySections = [
+  {
+    id: "scrubber-now",
+    title: "Time machine: now",
+    about:
+      "The bar under the Topology page's header. Changes by who made them, a health strip under them (red while something is failing, amber while degraded), and the time Opscope wasn't watching, hatched. The handle rests at now. Drag it, or focus it and use ← and → to step from one change to the next.",
+    render: () => <ScrubberAt start="now" />,
+  },
+  {
+    id: "scrubber-past",
+    title: "Time machine: in the past",
+    about: "The handle at a moment in the past turns orange, the moment is said in words, and Back to now appears. End also comes back to now.",
+    render: () => <ScrubberAt start="past" />,
+  },
+  {
+    id: "scrubber-compare",
+    title: "Time machine: comparing",
+    about:
+      "Compare adds an earlier handle, an outline of the later one; the stretch between them is shaded. Each handle is its own slider, and the earlier can't pass the later. Stop comparing takes it away.",
+    render: () => <ScrubberAt start="compare" />,
+  },
+  {
+    id: "topology-compared",
+    title: "Map comparing two moments",
+    about:
+      "What came, went or changed between the two moments: added cards outlined green, removed ones dashed and faded, changed ones amber, and each says which in a tag (never colour alone). A group of pods says how many of each. Edges that came or went are green or dashed.",
+    render: () => <Compared />,
+  },
+  {
+    id: "scrubber-narrow",
+    title: "Time machine at 375 px",
+    about: "On a phone the moment goes under the range, and the hint is left out.",
+    render: () => <ScrubberAt start="past" width={343} />,
+  },
   {
     id: "topology-map",
     title: "Topology map",

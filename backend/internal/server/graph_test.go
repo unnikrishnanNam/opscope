@@ -34,6 +34,10 @@ type fakeGraphs struct {
 	info       graph.Info
 	err        error
 	namespaces []string
+
+	past    map[int64]*graph.Graph // graphs of the past by Unix second
+	pastErr error
+	moments []time.Time
 }
 
 func (f *fakeGraphs) Read(_ context.Context, _ string, _ resources.Source, namespace string, fn func(*graph.Graph, graph.Info) error) error {
@@ -42,6 +46,21 @@ func (f *fakeGraphs) Read(_ context.Context, _ string, _ resources.Source, names
 		return f.err
 	}
 	return fn(f.g, f.info)
+}
+
+// ReadAt answers with past[at] when it's set, else the same graph as Read,
+// and records the moments asked for.
+func (f *fakeGraphs) ReadAt(_ context.Context, _ string, namespace string, at time.Time, fn func(*graph.Graph, graph.Info) error) error {
+	f.namespaces = append(f.namespaces, namespace)
+	f.moments = append(f.moments, at)
+	if f.pastErr != nil {
+		return f.pastErr
+	}
+	g := f.g
+	if p, ok := f.past[at.Unix()]; ok {
+		g = p
+	}
+	return fn(g, graph.Info{Built: graph.BuiltHistory, At: at})
 }
 
 // shopGraph: a pod that uses a Secret and a Secret that doesn't exist, on a

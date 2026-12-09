@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import { age } from "../format.js";
 import { historyLink } from "../pages/historyRequest.js";
+import { topologyLink } from "../pages/scrubberRequest.js";
+import { objectParam } from "../pages/topologyRequest.js";
 import { detailPath } from "../sections.js";
 import Evidence from "./Evidence.jsx";
 import { ChevronDownIcon, ChevronRightIcon, ErrorIcon, InfoIcon, SuccessIcon, WarningIcon } from "./icons.jsx";
@@ -120,6 +122,7 @@ function IssueRow({ group: g, clusterId, search, showNamespace, isOpen, onToggle
         </div>
         <p className="issue-message">{one ? one.message : g.signals[0].message}</p>
         {stored && !resolved && <LastKnownGoodLink g={g} clusterId={clusterId} search={search} />}
+        {stored && <MapWhenOpened g={g} one={one} clusterId={clusterId} search={search} />}
         <button type="button" className="issue-toggle" aria-expanded={isOpen} aria-controls={panelId} onClick={onToggle}>
           {isOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
           {one ? `Read from (${evidenceCount})` : `Each pod (${evidenceCount})`}
@@ -179,6 +182,20 @@ function LastKnownGoodLink({ g, clusterId, search }) {
   return (
     <Link className="issue-lkg" to={historyLink(to, search, { compare: "lkg" })}>
       Diff {w.kind} {w.name} vs its last known good
+    </Link>
+  );
+}
+
+// MapWhenOpened: the Topology page around the object, or the pods'
+// workload, at the moment the issue opened (the time machine).
+function MapWhenOpened({ g, one, clusterId, search }) {
+  const r = one ? one.resource : g.owner;
+  if (!r?.resource || !r.name) return null;
+  const opened = Math.min(...g.signals.map((s) => Date.parse(s.firstSeen)).filter(Number.isFinite));
+  if (!Number.isFinite(opened)) return null;
+  return (
+    <Link className="issue-map" to={topologyLink(clusterId, { object: objectParam(r.resource, r.namespace, r.name), at: opened }, search)}>
+      Map when this opened
     </Link>
   );
 }

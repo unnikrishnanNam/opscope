@@ -27,7 +27,9 @@ const BELOW = 32 + 40; // the page's bottom padding, and the legend under the ma
 //              the map is the page's main content
 //   initial    { mode, selected } to start with ("map" or "list"; a node ID),
 //              for /kit
-export default function TopologyView({ answer, clusterId, label, height, fitKey, empty, level = 3, initial }) {
+//   keepPlaces cards keep their places from one answer to the next, columns
+//              too (the time machine, from one moment to the next)
+export default function TopologyView({ answer, clusterId, label, height, fitKey, empty, level = 3, initial, keepPlaces = false }) {
   const [mode, setMode] = useState(() => initial?.mode ?? (window.matchMedia?.(NARROW).matches ? "list" : "map"));
   const [selected, setSelected] = useState(initial?.selected ?? null);
   const [expanded, setExpanded] = useState(() => new Set());
@@ -97,6 +99,7 @@ export default function TopologyView({ answer, clusterId, label, height, fitKey,
               inset={shown ? PANEL_W : 0}
               fitKey={fitKey}
               empty={empty}
+              keepPlaces={keepPlaces}
             />
             {shown && (
               <TopologyPanel

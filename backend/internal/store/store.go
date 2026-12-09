@@ -34,9 +34,12 @@ var (
 // Store is what the engines read and write history through.
 type Store interface {
 	// Write stores a batch in one transaction: all of it or none of it.
-	// Writing a change, version, gap or transition that's already there
-	// (same key) is not an error and changes nothing. An occurrence with
-	// the same key is updated: its resolve time, count and evidence move on.
+	// Writing a change, version or gap that's already there (same key) is
+	// not an error and changes nothing. An occurrence with the same key is
+	// updated: its resolve time, count and evidence move on. A transition
+	// with the same key (an object, a millisecond) moves the stored one on:
+	// it keeps its From and takes the new To; if that's back to From, there
+	// was no transition and the row goes.
 	Write(ctx context.Context, b Batch) error
 
 	// Changes lists changes newest first, a page at a time.
@@ -64,6 +67,29 @@ type Store interface {
 	// history knows and that isn't deleted, with the object: what the
 	// ledger compares a fresh list with after a gap.
 	Latest(ctx context.Context, cluster string, fn func(Version) error) error
+	// ObjectsAt calls fn with every object that existed at q.At, each as
+	// its newest version seen at or before then, with the object, in UID
+	// order: the state the time machine rebuilds (docs/design/time-machine.md).
+	// An object deleted at or before q.At isn't called. The answer is
+	// complete for a q.At at or after CompleteSince's time for its class.
+	ObjectsAt(ctx context.Context, q ObjectsQuery, fn func(Version) error) error
+	// CompleteSince says, per class (ClassChanges, ClassPods, ClassHealth),
+	// the oldest moment whose state the cluster's history still holds
+	// completely: when its history began, or later where retention has
+	// removed rows. ErrNotFound for a cluster the store has never seen.
+	CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error)
+	// MarkComplete says the cluster's history is whole from at on, for
+	// every class: CompleteSince is at least at. The ledger calls it when a
+	// new history's first lists are all recorded; before that, what was
+	// already in the cluster is only partly there.
+	MarkComplete(ctx context.Context, cluster string, at time.Time) error
+	// Bookmarks lists a cluster's bookmarks, oldest moment first
+	// (docs/design/time-machine.md, M6).
+	Bookmarks(ctx context.Context, cluster string) ([]Bookmark, error)
+	// SetBookmark adds a bookmark, or replaces the one with its ID.
+	SetBookmark(ctx context.Context, b Bookmark) error
+	// DeleteBookmark removes one; ErrNotFound when there's none.
+	DeleteBookmark(ctx context.Context, cluster, id string) error
 	// Pin keeps a version through retention (a workload's last known
 	// good), or lets it go again.
 	Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error
@@ -202,12 +228,13 @@ type Gap struct {
 
 // Transition is one change of an object's health.
 type Transition struct {
-	Cluster string    `json:"cluster"`
-	UID     string    `json:"uid"`
-	From    string    `json:"from"`
-	To      string    `json:"to"`
-	At      time.Time `json:"at"`
-	Signals []string  `json:"signals,omitempty"`
+	Cluster   string    `json:"cluster"`
+	UID       string    `json:"uid"`
+	Namespace string    `json:"namespace,omitempty"` // the object's; "" for cluster-wide kinds
+	From      string    `json:"from"`
+	To        string    `json:"to"`
+	At        time.Time `json:"at"`
+	Signals   []string  `json:"signals,omitempty"`
 }
 
 // Occurrence is one stretch of time a signal was open. A signal that
@@ -265,6 +292,32 @@ type ChangeQuery struct {
 	Cursor string // from the previous page's Next
 }
 
+// Bookmark is a name for a moment in a cluster's history, for a
+// namespace or ("") the whole cluster. Retention keeps it; it says the
+// moment is gone once history no longer reaches it.
+type Bookmark struct {
+	Cluster   string    `json:"cluster"`
+	ID        string    `json:"id"`
+	Namespace string    `json:"namespace,omitempty"`
+	Name      string    `json:"name"`
+	At        time.Time `json:"at"`
+	Created   time.Time `json:"created"`
+}
+
+// ObjectsQuery picks the objects ObjectsAt returns. Zero fields don't
+// filter.
+type ObjectsQuery struct {
+	Cluster string
+	// Namespaces picks objects in these namespaces; "" among them picks
+	// the cluster-wide objects (nodes, PersistentVolumes, …).
+	Namespaces []string
+	Resources  []string
+	At         time.Time // zero means now: every object's newest version
+	// WithoutObjects leaves the objects out: only which objects existed,
+	// and their versions.
+	WithoutObjects bool
+}
+
 // Count is how many changes one class of actor made in one bucket of
 // time, from From.
 type Count struct {
@@ -287,11 +340,12 @@ type Page[T any] struct {
 
 // TransitionQuery picks transitions. Zero fields don't filter.
 type TransitionQuery struct {
-	Cluster string
-	UID     string
-	Since   time.Time
-	Until   time.Time
-	Limit   int
+	Cluster   string
+	UID       string
+	Namespace string // only objects in this namespace; zero doesn't filter
+	Since     time.Time
+	Until     time.Time
+	Limit     int
 }
 
 // OccurrenceQuery picks occurrences. Zero fields don't filter.
@@ -301,7 +355,10 @@ type OccurrenceQuery struct {
 	Signal  string
 	Open    bool      // only those still open
 	Since   time.Time // resolved at or after this, or still open
-	Limit   int
+	// OpenAt picks those open at this moment: opened at or before it, and
+	// not resolved by then.
+	OpenAt time.Time
+	Limit  int
 }
 
 // Classes of rows, which retention keeps for different times.
@@ -312,6 +369,13 @@ const (
 )
 
 // Policy says how long history is kept.
+//
+// Retention keeps every moment of its window whole: a version goes only
+// once the version that replaced it is older than the window, so it wasn't
+// current at any moment the window covers, and the same holds for health
+// transitions. The state at any T inside the window can then be rebuilt
+// (ObjectsAt). An object's newest version stays while the object exists,
+// and its newest transition while history knows the object.
 type Policy struct {
 	Changes time.Duration // changes and versions
 	Pods    time.Duration // pods' records

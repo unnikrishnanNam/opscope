@@ -176,3 +176,95 @@
 .topology-open-ns .button {
   margin-top: calc(var(--text-sm) * 1.5 + var(--space-1));
 }
+
+/* The map at a moment in the past: which one, and the way back to now. */
+.topology-past {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--signal);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.topology-past-icon {
+  color: var(--signal);
+  flex: none;
+}
+
+.topology-past-text {
+  flex: 1;
+  min-width: 12rem;
+}
+
+/* Comparing two moments: the differences in words, under the map. */
+.topology-compare {
+  margin-top: var(--space-5);
+}
+
+.topology-compare-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-lg);
+}
+
+.topology-compare-counts {
+  margin: 0 0 var(--space-3);
+  color: var(--text-muted);
+}
+
+.topology-compare-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-4);
+}
+
+.topology-compare-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.topology-compare-group li {
+  padding: 2px 0;
+}
+
+.topology-compare-group-title {
+  margin: 0 0 var(--space-1);
+  padding-left: var(--space-2);
+  border-left: 3px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.topology-compare-added {
+  border-left-color: var(--ok-mark);
+}
+
+.topology-compare-removed {
+  border-left-style: dashed;
+}
+
+.topology-compare-changed {
+  border-left-color: var(--warn-mark);
+}
+
+.topology-compare-about,
+.topology-compare-kind,
+.topology-compare-what {
+  font-weight: normal;
+  color: var(--text-muted);
+}
+
+.topology-compare-changes-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.topology-compare-none {
+  color: var(--text-muted);
+}

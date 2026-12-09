@@ -8,16 +8,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opscope/internal/clusters"
 	"opscope/internal/graph"
 	"opscope/internal/resources"
 )
 
-// graphReader runs a query on a cluster's graph: *graph.Engine, or a fake
-// in tests.
+// graphReader runs a query on a cluster's graph, now (Read) or as it was
+// at a moment (ReadAt): *graph.Engine, or a fake in tests.
 type graphReader interface {
 	Read(ctx context.Context, cluster string, src resources.Source, namespace string, fn func(*graph.Graph, graph.Info) error) error
+	ReadAt(ctx context.Context, cluster, namespace string, at time.Time, fn func(*graph.Graph, graph.Info) error) error
 }
 
 // graphAnswer is what every graph endpoint returns: how the graph was
@@ -33,6 +35,8 @@ type graphQuery func(r *http.Request, g *graph.Graph, q graph.Query) (graph.Subg
 // serveGraph runs a graph query for a request. ?namespace= is passed on: a
 // graph built on request (one that can't be kept live) is built for that
 // namespace, so a user who can read only some namespaces gets an answer.
+// ?at= asks for the graph as it was at a moment, rebuilt from history:
+// that namespace and the cluster-wide kinds, or the whole cluster.
 func serveGraph(manager *clusters.Manager, graphs graphReader, sources func(*clusters.Cluster) resources.Source, query graphQuery) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cluster, ok := findCluster(w, r, manager)
@@ -44,14 +48,27 @@ func serveGraph(manager *clusters.Manager, graphs graphReader, sources func(*clu
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		at, err := parseAt(r, "at")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		var answer graphAnswer
 		var queryErr error
-		err = graphs.Read(r.Context(), cluster.ID, sources(cluster), r.URL.Query().Get("namespace"), func(g *graph.Graph, info graph.Info) error {
+		run := func(g *graph.Graph, info graph.Info) error {
 			answer.Info = info
 			answer.Subgraph, queryErr = query(r, g, q)
 			return nil
-		})
+		}
+		namespace := r.URL.Query().Get("namespace")
+		if at.IsZero() {
+			err = graphs.Read(r.Context(), cluster.ID, sources(cluster), namespace, run)
+		} else {
+			err = graphs.ReadAt(r.Context(), cluster.ID, namespace, at, run)
+		}
 		switch {
+		case err != nil && !at.IsZero():
+			writePastError(w, err)
 		case err != nil:
 			writeClusterError(w, err, cluster)
 		case errors.Is(queryErr, graph.ErrNotFound), errors.Is(queryErr, graph.ErrNoPath):
@@ -103,6 +120,7 @@ func registerGraph(mux *http.ServeMux, manager *clusters.Manager, graphs graphRe
 	handle := func(path string, query graphQuery) {
 		mux.HandleFunc("GET /api/clusters/{id}/graph/"+path, serveGraph(manager, graphs, sources, query))
 	}
+	mux.HandleFunc("GET /api/clusters/{id}/graph/compare", compareMoments(manager, graphs))
 
 	// One object, named the way pages name it, and what's around it: one
 	// edge away, or ?depth= edges either way.

@@ -28,15 +28,19 @@ const DRAG = 4; // px a press must move before it pans instead of clicking
 //
 // Drag or scroll to pan; zoom with ⌘/Ctrl and the wheel, a pinch, the
 // buttons, or + and −. Arrow keys move along edges, Enter opens a card.
-export default function TopologyGraph({ view, focus, selected, onSelect, label, inset = 0, fitKey, empty = "Nothing to show.", ref }) {
+export default function TopologyGraph({ view, focus, selected, onSelect, label, inset = 0, fitKey, empty = "Nothing to show.", keepPlaces = false, ref }) {
   const hintId = useId();
   const viewportRef = useRef(null);
   const canvasRef = useRef(null);
   const cards = useRef(new Map());
 
-  // Cards keep their order from one refresh to the next.
+  // Cards keep their order from one refresh to the next, and with
+  // keepPlaces their places too.
   const previous = useRef(null);
-  const placed = useMemo(() => layout(view, { previous: previous.current?.order }), [view]);
+  const placed = useMemo(
+    () => layout(view, { previous: previous.current?.order, keep: keepPlaces ? previous.current : null }),
+    [view, keepPlaces],
+  );
   useEffect(() => {
     previous.current = placed;
   }, [placed]);
@@ -455,6 +459,7 @@ const EdgePaths = memo(function EdgePaths({ edges, strong, markerId }) {
           "topo-edge",
           `topo-edge-${LINE_STYLE[e.kind] ?? "solid"}`,
           e.optional && "topo-edge-optional",
+          (e.compare === "added" || e.compare === "removed") && `topo-edge-${e.compare}`,
           isStrong && "topo-edge-strong",
         ]
           .filter(Boolean)
@@ -483,6 +488,7 @@ const Card = memo(function Card({ n, box, isFocus, isSelected, isNear, tabIndex,
         `topo-${n.presence ?? "present"}`,
         n.pods && "topo-group",
         trouble && `topo-health-${n.health.state}`,
+        COMPARED[n.compare] && `topo-compare-${n.compare}`,
         isFocus && "topo-focus",
         isSelected && "topo-selected",
         isNear && "topo-near",
@@ -502,6 +508,7 @@ const Card = memo(function Card({ n, box, isFocus, isSelected, isNear, tabIndex,
       <span className="topo-kind">
         <Icon size={14} className="topo-kind-icon" />
         <span className="topo-kind-name">{cardKind(n)}</span>
+        {COMPARED[n.compare] && <span className={`topo-tag topo-tag-${n.compare}`}>{COMPARED[n.compare]}</span>}
         {tag && (
           <span className={`topo-tag topo-tag-${tag.key}`}>
             <tag.Icon size={12} />
@@ -518,7 +525,7 @@ const Card = memo(function Card({ n, box, isFocus, isSelected, isNear, tabIndex,
             {status && " · "}
           </span>
         )}
-        {status || (trouble ? "" : " ")}
+        {n.compareNote ?? (status || (trouble ? "" : " "))}
       </span>
     </button>
   );
@@ -560,8 +567,13 @@ export function fullName(n) {
 }
 
 // cardLabel is what a screen reader says for a card.
+// COMPARED is the word a card (or a row of the list) carries when two
+// moments are compared: never colour alone. "same" carries none.
+export const COMPARED = { added: "Added", removed: "Removed", changed: "Changed" };
+
 export function cardLabel(n, isFocus) {
   const words = [fullName(n)];
+  if (COMPARED[n.compare]) words.push(n.compareNote ? `${COMPARED[n.compare].toLowerCase()}: ${n.compareNote}` : COMPARED[n.compare].toLowerCase());
   const tag = gapTag(n);
   if (tag) words.push(tag.label.toLowerCase());
   const trouble = troubleOf(n);

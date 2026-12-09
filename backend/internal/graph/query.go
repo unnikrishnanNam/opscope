@@ -12,8 +12,9 @@ import (
 )
 
 // Query says how far a walk goes and what it follows. Every query takes a
-// time (contract 2): zero means now, and anything else is
-// resources.ErrNoHistory until the Time machine (v1.8).
+// time (contract 2): zero means the moment the graph is of, and any other
+// time must be that moment. A graph of the past comes from Engine.ReadAt;
+// asking the live graph about another time is resources.ErrNoHistory.
 type Query struct {
 	At    time.Time
 	Depth int      // steps out; 0 means DefaultDepth, and more than MaxDepth is MaxDepth
@@ -55,12 +56,16 @@ var (
 // reach every pod on that node, which says nothing about the first one.
 var hubs = map[string]bool{"nodes": true, "storageclasses": true, "gatewayclasses": true}
 
-func (q Query) check() error {
-	if !q.At.IsZero() {
-		return resources.ErrNoHistory
+// check refuses a query for a moment this graph isn't of.
+func (g *Graph) check(q Query) error {
+	if q.At.IsZero() || (!g.at.IsZero() && q.At.Equal(g.at)) {
+		return nil
 	}
-	return nil
+	return resources.ErrNoHistory
 }
+
+// At is the moment a graph of the past is of; zero for a live graph.
+func (g *Graph) At() time.Time { return g.at }
 
 func (q Query) depth() int {
 	switch {
@@ -78,7 +83,7 @@ func (q Query) follows(kind string) bool {
 
 // Node returns one node by its ID.
 func (g *Graph) Node(id string, q Query) (Node, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Node{}, err
 	}
 	if _, ok := g.nodes[id]; !ok {
@@ -91,7 +96,7 @@ func (g *Graph) Node(id string, q Query) (Node, error) {
 // object that's referred to but doesn't exist, or can't be read, is found
 // as its placeholder.
 func (g *Graph) Find(resource, namespace, name string, q Query) (Node, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Node{}, err
 	}
 	if k, ok := resources.Lookup(resource); ok && !k.Namespaced {
@@ -128,7 +133,7 @@ func (g *Graph) Downstream(id string, q Query) (Subgraph, error) {
 // Subgraph walks out from a node in a direction, up to q.Depth edges,
 // stopping at hubs, and returns what it reached with the edges between.
 func (g *Graph) Subgraph(id, direction string, q Query) (Subgraph, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Subgraph{}, err
 	}
 	if _, ok := g.nodes[id]; !ok {
@@ -162,7 +167,7 @@ func (g *Graph) Subgraph(id, direction string, q Query) (Subgraph, error) {
 // Path is the shortest chain of edges between two nodes, in either
 // direction, not going through a hub.
 func (g *Graph) Path(from, to string, q Query) (Subgraph, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Subgraph{}, err
 	}
 	for _, id := range []string{from, to} {
@@ -218,7 +223,7 @@ func (g *Graph) Path(from, to string, q Query) (Subgraph, error) {
 // it one edge away (its nodes, volumes, classes, objects in other
 // namespaces), with the edges between them.
 func (g *Graph) Namespace(namespace string, q Query) (Subgraph, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Subgraph{}, err
 	}
 	set := map[string]bool{}
@@ -364,7 +369,7 @@ func kindWord(w string) (string, bool) {
 // objects. The answer holds the matches, what they matched, and the edges
 // between.
 func (g *Graph) Search(s Search, namespace string, q Query) (Subgraph, error) {
-	if err := q.check(); err != nil {
+	if err := g.check(q); err != nil {
 		return Subgraph{}, err
 	}
 	targetNS, name := "", s.Name

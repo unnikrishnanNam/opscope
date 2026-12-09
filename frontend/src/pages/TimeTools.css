@@ -1,0 +1,52 @@
+.time-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.time-tools-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.time-tools-name input {
+  width: 16rem;
+  max-width: 100%;
+}
+
+.time-tools-export {
+  margin-left: auto;
+}
+
+.time-tools-list {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.time-tools-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.time-tools-flag {
+  color: var(--text-muted);
+  flex: none;
+}
+
+.time-tools-bookmark {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.time-tools-when {
+  color: var(--text-muted);
+}

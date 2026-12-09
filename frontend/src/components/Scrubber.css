@@ -1,0 +1,237 @@
+.scrubber {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  margin-bottom: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.scrubber-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.scrubber-title {
+  font-weight: var(--weight-title);
+}
+
+.scrubber-when {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* The track: bars over a thin health strip, gaps hatched across both,
+   and the handle. It's what the pointer drags along. */
+.scrubber-track {
+  position: relative;
+  display: grid;
+  grid-template-rows: 28px 6px;
+  gap: 3px;
+  padding: 0 7px; /* room for the handle's knob at either end */
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.scrubber-bars,
+.scrubber-health {
+  display: flex;
+  gap: 1px;
+  align-items: flex-end;
+}
+
+.scrubber-bar {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column-reverse;
+  min-width: 0;
+}
+
+.scrubber-seg {
+  display: block;
+  width: 100%;
+}
+
+.scrubber-person {
+  background: var(--actor-person);
+}
+.scrubber-automation {
+  background: var(--actor-automation);
+}
+.scrubber-controller {
+  background: var(--actor-controller);
+}
+.scrubber-unknown {
+  background: var(--actor-unknown);
+}
+
+.scrubber-health span {
+  flex: 1;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--data-track);
+}
+
+.scrubber-health .scrubber-degraded {
+  background: var(--warn-mark);
+}
+
+.scrubber-health .scrubber-failing {
+  background: var(--bad-mark);
+}
+
+.scrubber-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, var(--border-strong) 0 2px, transparent 2px 6px);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* Before history was whole: nothing to show there. */
+.scrubber-before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--surface);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.scrubber-handle {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 14px; /* left is set inline, so its centre sits on the moment */
+  cursor: grab;
+  transition: left 120ms ease-out;
+}
+
+/* The line, and a knob on top. */
+.scrubber-handle::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--signal);
+}
+
+.scrubber-handle::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--signal);
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.scrubber-handle-now::before,
+.scrubber-handle-now::after {
+  background: var(--neutral-mark);
+}
+
+.scrubber-handle:focus-visible {
+  outline: none;
+}
+
+.scrubber-handle:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.scrubber-axis {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 7px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.scrubber-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+@media (max-width: 480px) {
+  .scrubber-when {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  .scrubber-hint {
+    display: none;
+  }
+}
+
+/* Comparing: the stretch between the two moments, and the earlier handle,
+   which is the later one's outline. */
+.scrubber-between {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--signal-soft);
+  pointer-events: none;
+}
+
+.scrubber-handle-from::before {
+  background: var(--signal);
+  opacity: 0.6;
+}
+
+.scrubber-handle-from::after {
+  background: var(--surface);
+  border-color: var(--signal);
+}
+
+/* Bookmarks: a flag above the bar at each one's moment. */
+.scrubber-flags {
+  position: relative;
+  height: 18px;
+  margin: 0 0 -4px;
+  padding: 0;
+  list-style: none;
+}
+
+.scrubber-flags li {
+  position: absolute;
+  top: 0;
+  width: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.scrubber-flag {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.scrubber-flag:hover,
+.scrubber-flag-here {
+  color: var(--signal);
+}
+
+.scrubber-flag:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

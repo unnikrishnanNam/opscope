@@ -101,6 +101,7 @@ export function shape(answer, { expanded = new Set() } = {}) {
       presence: "present",
       status: statusSummary(list),
       health: worstHealth(list),
+      ...compareOf(list),
       pods: { owner, ownerKind: ownerNode.kind, members: list },
     });
   }
@@ -118,6 +119,9 @@ export function shape(answer, { expanded = new Set() } = {}) {
       seen.count++;
       seen.optional = seen.optional && Boolean(e.optional);
       seen.evidence.push(...(e.evidence ?? []));
+      // Comparing two moments: the same edge from several pods was there at
+      // both unless every one of them came, or every one went.
+      if (seen.compare !== e.compare) seen.compare = "same";
     } else {
       merged.set(key, { ...e, id: key, from, to, count: 1, optional: Boolean(e.optional), evidence: [...(e.evidence ?? [])] });
     }
@@ -137,8 +141,28 @@ export function shape(answer, { expanded = new Set() } = {}) {
   };
 }
 
+// compareOf is how a group of pods compares between two moments: added or
+// removed when every pod was, otherwise changed when any of them was, with
+// the counts in words ("1 added, 1 removed"). Nothing when not comparing.
+export function compareOf(pods) {
+  if (!pods.some((p) => p.compare)) return {};
+  const counts = { added: 0, removed: 0, changed: 0 };
+  for (const p of pods) if (p.compare in counts) counts[p.compare]++;
+  const words = Object.entries(counts)
+    .filter(([, n]) => n)
+    .map(([k, n]) => `${n} ${k}`)
+    .join(", ");
+  for (const k of ["added", "removed"]) {
+    if (counts[k] === pods.length) return { compare: k, compareNote: words };
+  }
+  return words ? { compare: "changed", compareNote: words } : { compare: "same" };
+}
+
 // statusSummary sums up a group's statuses: "3 Running", "2 Running, 1 Pending".
+// Pods with no status at all (a map of the past: history doesn't keep
+// status) sum up to nothing.
 export function statusSummary(pods) {
+  if (pods.every((p) => !p.status)) return "";
   const counts = new Map();
   for (const p of pods) {
     const s = p.status || "Unknown";
@@ -153,9 +177,12 @@ export function statusSummary(pods) {
 // cardKind is what a card says it is: its kind, or for a group "3 pods".
 // unreadable is the kinds a map should say it couldn't read: those the
 // cluster has but Opscope isn't allowed to list. A kind the cluster doesn't
-// have (Gateway API) has nothing to read, so it isn't a gap.
+// have (Gateway API) has nothing to read, so it isn't a gap; nor are the
+// kinds a map of the past leaves out because history doesn't keep them
+// (not_recorded, not_kept): the Topology page says so itself.
+const NOT_GAPS = new Set(["not_installed", "not_recorded", "not_kept"]);
 export function unreadable(partial) {
-  return (partial ?? []).filter((p) => p.code !== "not_installed");
+  return (partial ?? []).filter((p) => !NOT_GAPS.has(p.code));
 }
 
 // pageOf is where a card's object can be read in full: its own page, or for
@@ -171,6 +198,9 @@ const OWNER_RESOURCES = {
 };
 export function pageOf(clusterId, n) {
   if (!clusterId || n.presence !== "present") return null;
+  // Comparing two moments, an object removed since is gone: a page of the
+  // same name now is another object. (A group's workload may still be there.)
+  if (n.compare === "removed" && !n.pods) return null;
   // A group card has its workload's namespace and name.
   const [resource, kind] = n.pods ? [OWNER_RESOURCES[n.pods.ownerKind], n.pods.ownerKind] : [n.resource, n.kind];
   const path = resource && detailPath(clusterId, resource, n.namespace, n.name);

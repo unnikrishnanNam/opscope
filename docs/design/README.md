@@ -16,6 +16,7 @@ describe how Opscope got there.
 | [topology.md](topology.md)                | Topology: a graph per cluster of how objects connect, detail pages' links from it, the Topology page and graph search | v1.5.0   |
 | [issues.md](issues.md)                    | Issues: signals and health from the Signal engine, the Issues page, health on detail pages and the map; pages for ServiceAccounts, ReplicaSets and EndpointSlices | v1.6.0   |
 | [change-log.md](change-log.md)            | The Change log: the history store (embedded SQLite), every change with its diff, actor and risk tags, health and issues kept across restarts, last known good, the Changes page and the History tab | v1.7.0   |
+| [time-machine.md](time-machine.md)        | The time machine: a namespace at any moment history covers, the scrubber on the Topology page, comparing two moments, bookmarks and the post-mortem export | v1.8.0   |
 
 ## When to write one
 
@@ -67,7 +68,7 @@ Goal: <what works at the end of this phase>.
 Each phase ends with Opscope working, the tests passing and its notes written. Number phases with a
 letter not used before, so phase names never collide across records. Taken so far: the numbers
 0–8 (the first build) and the letters C, D, G (the first topology attempt, taken out of `main`), I,
-L, P, R, S and T.
+L, M, P, R, S and T.
 
 Once the work is released, update the status line and add the record to the table above. Its content
 then stays as it was: later changes get their own record or are described in the current

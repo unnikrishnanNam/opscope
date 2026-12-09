@@ -380,3 +380,49 @@
   margin: 0 3px;
   background: var(--border);
 }
+
+/* Comparing two moments (the time machine): what came, went or changed.
+   Each card also says so in words (its tag); the colour only helps. */
+.topo-tag + .topo-tag {
+  margin-left: 4px;
+}
+
+.topo-compare-added {
+  border-color: var(--ok-mark);
+  box-shadow: 0 0 0 1px var(--ok-mark);
+}
+
+.topo-compare-removed {
+  border-style: dashed;
+  opacity: 0.6;
+}
+
+.topo-compare-changed {
+  border-color: var(--warn-mark);
+  box-shadow: 0 0 0 1px var(--warn-mark);
+}
+
+.topo-tag-added {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.topo-tag-removed {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.topo-tag-changed {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.topo-edge-added {
+  stroke: var(--ok-mark);
+  stroke-opacity: 1;
+}
+
+.topo-edge-removed {
+  stroke-dasharray: 4 4;
+  stroke-opacity: 0.45;
+}

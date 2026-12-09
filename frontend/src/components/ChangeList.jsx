@@ -4,6 +4,7 @@ import { age } from "../format.js";
 import { actorClassLabel, actorLabel, actorName, causedSummary, changeDetail, changeVerb, passiveVerb, timeEnds, withGaps } from "../pages/changesRequest.js";
 import { historyLink } from "../pages/historyRequest.js";
 import { issuesLink } from "../pages/issuesRequest.js";
+import { topologyLink } from "../pages/scrubberRequest.js";
 import { allPages, detailPath } from "../sections.js";
 import ActorIcon from "./ActorIcon.jsx";
 import Button from "./Button.jsx";
@@ -209,19 +210,28 @@ function ChangeDetails({ row, clusterId, search, showNamespace, loadChange }) {
         </span>
       </p>
 
-      {page && (
+      {(page || r.namespace) && (
         <div className="change-actions">
-          {WORKLOADS.has(r.resource) && (
+          {page && WORKLOADS.has(r.resource) && (
             <Button size="sm" variant="primary" to={historyLink(page, search, { compare: "lkg" })}>
               Diff vs last known good
             </Button>
           )}
-          <Button size="sm" to={historyLink(page, search)}>
-            History
-          </Button>
-          <Button size="sm" to={page + search}>
-            Open {r.kind}
-          </Button>
+          {page && (
+            <Button size="sm" to={historyLink(page, search)}>
+              History
+            </Button>
+          )}
+          {page && (
+            <Button size="sm" to={page + search}>
+              Open {r.kind}
+            </Button>
+          )}
+          {r.namespace && (
+            <Button size="sm" to={beforeAndAfter(row, clusterId, search)}>
+              Compare before and after
+            </Button>
+          )}
         </div>
       )}
       {!page && gone && kindLabel && <p className="change-gone">This {r.kind} is gone, so there's no page to open.</p>}
@@ -400,4 +410,14 @@ function ObjectLink({ r, clusterId, search, showNamespace, gone = false }) {
       <span className="change-kind">{r.kind}</span> {link ? <Link to={link + search}>{name}</Link> : name}
     </span>
   );
+}
+
+// beforeAndAfter is the namespace's map compared from just before a change
+// to the moment it was seen: what it changed, on the map (the time
+// machine). One made while Opscope wasn't watching is compared from the
+// start of that gap.
+function beforeAndAfter(row, clusterId, search) {
+  const seen = Date.parse(row.seen);
+  const from = row.between ? Date.parse(row.between.from) : seen - 1;
+  return topologyLink(clusterId, { namespace: row.resource.namespace, from, at: seen }, search);
 }

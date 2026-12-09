@@ -127,3 +127,26 @@ export function timelineSample() {
     gaps: [{ cluster: "kit", from: new Date(from + 40 * step).toISOString(), to: new Date(from + 43 * step).toISOString(), reason: "opscope_stopped" }],
   };
 }
+
+// scrubberTimelineSample is the timeline with ?health=1: the health strip
+// (pods failing after the 15:30 rollout, one degraded through the gap) and
+// the moments something changed.
+export function scrubberTimelineSample() {
+  const t = timelineSample();
+  const step = t.step * 1000;
+  const from = Date.parse(t.from);
+  t.health = t.buckets.map((b, i) => ({
+    from: b.from,
+    failing: i >= 31 && i <= 34 ? 2 : i >= 47 ? 3 : 0,
+    degraded: i >= 38 && i <= 44 ? 1 : 0,
+  }));
+  const moments = [];
+  t.buckets.forEach((b, i) => {
+    const n = b.person + b.automation + b.controller + b.unknown;
+    for (let k = 0; k < n; k++) moments.push(from + i * step + 5 * 60_000 + k * 60_000);
+  });
+  moments.push(from + 31 * step + 12 * 60_000, from + 35 * step, from + 38 * step + 20 * 60_000);
+  for (const g of t.gaps) moments.push(Date.parse(g.from), Date.parse(g.to));
+  t.moments = [...new Set(moments)].sort((a, b) => a - b).map((ms) => new Date(ms).toISOString());
+  return t;
+}

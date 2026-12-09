@@ -5,11 +5,12 @@ import { LIVE_MIN_MS, needsTimer, useLive, wants } from "./live.js";
 // {"error": "...", "detail": "...", "code": "..."}. `code` marks special
 // cases the UI handles on its own, like "not_installed".
 export class ApiError extends Error {
-  constructor(message, status, detail, code) {
+  constructor(message, status, detail, code, since) {
     super(message);
     this.status = status;
     this.detail = detail;
     this.code = code;
+    this.since = since; // historySince, for a moment history can't give
   }
 }
 
@@ -31,7 +32,7 @@ export async function api(path, { method = "GET", body } = {}) {
   // 204 No Content has no body.
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(data?.error ?? `Request failed (HTTP ${res.status})`, res.status, data?.detail, data?.code);
+    throw new ApiError(data?.error ?? `Request failed (HTTP ${res.status})`, res.status, data?.detail, data?.code, data?.historySince);
   }
   return data;
 }
@@ -44,9 +45,13 @@ export async function api(path, { method = "GET", body } = {}) {
 // With `live` (a resource, like "pods", or a list of them) it reloads when
 // the tab's live stream says one of them changed, at most every 2 seconds,
 // and the timer only runs while the stream can't say so (see live.js).
+//
+// With `keepKey`, a new path with the same key keeps showing the last
+// answer until the new one arrives, rather than starting empty: the
+// Topology page's map at one moment and the next.
 // Returns { data, error, loading, updatedAt, reload }.
-export function useApi(path, { refreshMs, stopOn, live } = {}) {
-  const [state, setState] = useState({ path, data: null, error: null, loading: true, updatedAt: null });
+export function useApi(path, { refreshMs, stopOn, live, keepKey } = {}) {
+  const [state, setState] = useState({ path, keepKey, data: null, error: null, loading: true, updatedAt: null });
   const [reloads, setReloads] = useState(0);
   const loadRef = useRef(null); // the current path's load, for the timer and the stream
   const lastLoad = useRef(0);
@@ -67,16 +72,21 @@ export function useApi(path, { refreshMs, stopOn, live } = {}) {
 
     // A new path starts empty; a reload of the same path keeps showing the old data.
     setState((s) =>
-      s.path === path ? { ...s, loading: true } : { path, data: null, error: null, loading: true, updatedAt: null },
+      s.path === path
+        ? { ...s, loading: true }
+        : keepKey && s.keepKey === keepKey && s.data
+          ? { ...s, path, error: null, loading: true }
+          : { path, keepKey, data: null, error: null, loading: true, updatedAt: null },
     );
 
     async function load() {
       lastLoad.current = Date.now();
       try {
         const data = await api(path);
-        if (!cancelled) setState({ path, data, error: null, loading: false, updatedAt: new Date() });
+        if (!cancelled) setState({ path, keepKey, dataPath: path, data, error: null, loading: false, updatedAt: new Date() });
       } catch (error) {
-        if (!cancelled) setState((s) => ({ ...s, error, loading: false }));
+        // Data kept from another path (keepKey) isn't this one's: it goes.
+        if (!cancelled) setState((s) => ({ ...s, error, loading: false, data: s.dataPath === path ? s.data : null }));
         if (stopOn?.includes(error.code)) stopped.current = true;
       }
     }
@@ -117,8 +127,11 @@ export function useApi(path, { refreshMs, stopOn, live } = {}) {
     };
   }, [path, liveKey, connection]);
 
-  // Until the effect above catches up, don't hand out data from a previous path.
-  const current = state.path === path ? state : { data: null, error: null, loading: Boolean(path), updatedAt: null };
+  // Until the effect above catches up, don't hand out data from a previous
+  // path, unless it's one this path keeps showing (keepKey).
+  const kept = keepKey && state.keepKey === keepKey && state.data && !state.error;
+  const current =
+    state.path === path ? state : kept ? { ...state, loading: true } : { data: null, error: null, loading: Boolean(path), updatedAt: null };
   function reload() {
     setState((s) => ({ ...s, loading: true })); // mark as loading right away, not on the next render
     setReloads((n) => n + 1);

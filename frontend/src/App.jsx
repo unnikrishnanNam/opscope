@@ -6,12 +6,17 @@ import ManageClusters from "./pages/ManageClusters.jsx";
 import AddCluster from "./pages/AddCluster.jsx";
 import ResourceList from "./pages/ResourceList.jsx";
 import Overview from "./pages/Overview.jsx";
-import Topology from "./pages/Topology.jsx";
 import Issues from "./pages/Issues.jsx";
 import Changes from "./pages/Changes.jsx";
 import ResourceDetail from "./pages/ResourceDetail.jsx";
 import NotFound from "./pages/NotFound.jsx";
+import { Skeleton } from "./components/Loading.jsx";
 import { allPages } from "./sections.js";
+
+// The Topology page, with its map, layout and time machine, is the largest
+// page by far, so it's loaded when it's first opened rather than with the
+// rest (the build warned at 500 kB).
+const Topology = lazy(() => import("./pages/Topology.jsx"));
 
 // The component kit (/kit) exists only in development. In a production build
 // import.meta.env.DEV is false, so this whole branch and the kit's code are
@@ -72,7 +77,12 @@ export default function App() {
 // other page is a table of one resource type.
 function pageElement(page) {
   if (page.path === "overview") return <Overview page={page} />;
-  if (page.path === "topology") return <Topology page={page} />;
+  if (page.path === "topology")
+    return (
+      <Suspense fallback={<Skeleton height={480} />}>
+        <Topology page={page} />
+      </Suspense>
+    );
   if (page.path === "issues") return <Issues page={page} />;
   if (page.path === "changes") return <Changes page={page} />;
   return <ResourceList page={page} />;

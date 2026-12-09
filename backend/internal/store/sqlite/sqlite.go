@@ -246,8 +246,17 @@ func (s *DB) Write(ctx context.Context, b store.Batch) error {
 	}
 	for _, t := range b.Transitions {
 		signals, _ := json.Marshal(nonNil(t.Signals))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO transitions (cluster, uid, at, from_state, to_state, signals)
-			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals)); err != nil {
+		// A second transition of an object in the same millisecond moves the
+		// first one on: it keeps where the object started and takes where it
+		// ended. Back where it started, there was no transition at all.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transitions (cluster, uid, at, from_state, to_state, signals, namespace)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cluster, uid, at) DO UPDATE SET
+				to_state = excluded.to_state, signals = excluded.signals, namespace = excluded.namespace`,
+			t.Cluster, t.UID, ms(t.At), t.From, t.To, string(signals), t.Namespace); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM transitions WHERE cluster = ? AND uid = ? AND at = ? AND from_state = to_state`,
+			t.Cluster, t.UID, ms(t.At)); err != nil {
 			return err
 		}
 	}
@@ -614,6 +623,150 @@ func (s *DB) Latest(ctx context.Context, cluster string, fn func(store.Version) 
 	return rows.Err()
 }
 
+// ObjectsAt calls fn with every object that existed at q.At, as its newest
+// version then, in UID order.
+func (s *DB) ObjectsAt(ctx context.Context, q store.ObjectsQuery, fn func(store.Version) error) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	where, args := []string{"v.cluster = ?"}, []any{q.Cluster}
+	if len(q.Namespaces) > 0 {
+		where = append(where, "v.namespace IN ("+marks(len(q.Namespaces))+")")
+		args = append(args, anys(q.Namespaces)...)
+	}
+	if len(q.Resources) > 0 {
+		where = append(where, "v.resource IN ("+marks(len(q.Resources))+")")
+		args = append(args, anys(q.Resources)...)
+	}
+	// The newest version at or before At, per object; a deleted object's
+	// newest version is its deletion, so it isn't called.
+	newest := `(SELECT max(w.version) FROM versions w WHERE w.cluster = v.cluster AND w.uid = v.uid)`
+	if !q.At.IsZero() {
+		newest = `(SELECT max(w.version) FROM versions w WHERE w.cluster = v.cluster AND w.uid = v.uid AND w.seen <= ?)`
+		args = append(args, ms(q.At))
+	}
+	where = append(where, "v.version = "+newest, "v.deleted = 0")
+	object := ", v.object"
+	if q.WithoutObjects {
+		object = ""
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixed("v.", versionColumns)+object+` FROM versions v WHERE `+
+		strings.Join(where, " AND ")+` ORDER BY v.uid`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		v, err := scanVersion(rows, !q.WithoutObjects)
+		if err != nil {
+			return err
+		}
+		if err := fn(v); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// prefixed puts p before every column in a comma-separated list.
+func prefixed(p, columns string) string {
+	var out []string
+	for c := range strings.SplitSeq(columns, ",") {
+		out = append(out, p+strings.TrimSpace(c))
+	}
+	return strings.Join(out, ", ")
+}
+
+// CompleteSince is, per class, the later of when the cluster's history
+// began and the oldest moment retention left whole.
+func (s *DB) CompleteSince(ctx context.Context, cluster string) (map[string]time.Time, error) {
+	c, err := s.Cluster(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{store.ClassChanges: c.Since, store.ClassPods: c.Since, store.ClassHealth: c.Since}
+	rows, err := s.db.QueryContext(ctx, `SELECT class, since FROM complete WHERE cluster = ?`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var class string
+		var since int64
+		if err := rows.Scan(&class, &since); err != nil {
+			return nil, err
+		}
+		if t := fromMs(since); t.After(out[class]) {
+			out[class] = t
+		}
+	}
+	return out, rows.Err()
+}
+
+// MarkComplete raises CompleteSince to at least at, for every class.
+func (s *DB) MarkComplete(ctx context.Context, cluster string, at time.Time) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	for _, class := range []string{store.ClassChanges, store.ClassPods, store.ClassHealth} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO complete (cluster, class, since) VALUES (?, ?, ?)
+			ON CONFLICT (cluster, class) DO UPDATE SET since = max(since, excluded.since)`, cluster, class, ms(at)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bookmarks lists a cluster's bookmarks, oldest moment first.
+func (s *DB) Bookmarks(ctx context.Context, cluster string) ([]store.Bookmark, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT cluster, id, namespace, name, at, created FROM bookmarks
+		WHERE cluster = ? ORDER BY at, id`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.Bookmark{}
+	for rows.Next() {
+		var b store.Bookmark
+		var at, created int64
+		if err := rows.Scan(&b.Cluster, &b.ID, &b.Namespace, &b.Name, &at, &created); err != nil {
+			return nil, err
+		}
+		b.At, b.Created = fromMs(at), fromMs(created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// SetBookmark adds or replaces a bookmark.
+func (s *DB) SetBookmark(ctx context.Context, b store.Bookmark) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bookmarks (cluster, id, namespace, name, at, created) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (cluster, id) DO UPDATE SET namespace = excluded.namespace, name = excluded.name, at = excluded.at`,
+		b.Cluster, b.ID, b.Namespace, b.Name, ms(b.At), ms(b.Created))
+	return err
+}
+
+// DeleteBookmark removes a bookmark.
+func (s *DB) DeleteBookmark(ctx context.Context, cluster, id string) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bookmarks WHERE cluster = ? AND id = ?`, cluster, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 // Pin keeps a version through retention, or lets it go.
 func (s *DB) Pin(ctx context.Context, cluster, uid string, n int, pinned bool) error {
 	if err := s.check(); err != nil {
@@ -674,6 +827,10 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		where += " AND uid = ?"
 		args = append(args, q.UID)
 	}
+	if q.Namespace != "" {
+		where += " AND namespace = ?"
+		args = append(args, q.Namespace)
+	}
 	if !q.Since.IsZero() {
 		where += " AND at >= ?"
 		args = append(args, ms(q.Since))
@@ -682,7 +839,7 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		where += " AND at <= ?"
 		args = append(args, ms(q.Until))
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT cluster, uid, at, from_state, to_state, signals FROM transitions WHERE `+
+	rows, err := s.db.QueryContext(ctx, `SELECT cluster, uid, at, from_state, to_state, signals, namespace FROM transitions WHERE `+
 		where+` ORDER BY at, uid LIMIT ?`, append(args, plainLimit(q.Limit))...)
 	if err != nil {
 		return nil, err
@@ -693,7 +850,7 @@ func (s *DB) Transitions(ctx context.Context, q store.TransitionQuery) ([]store.
 		var t store.Transition
 		var at int64
 		var signals string
-		if err := rows.Scan(&t.Cluster, &t.UID, &at, &t.From, &t.To, &signals); err != nil {
+		if err := rows.Scan(&t.Cluster, &t.UID, &at, &t.From, &t.To, &signals, &t.Namespace); err != nil {
 			return nil, err
 		}
 		t.At = fromMs(at)
@@ -728,6 +885,10 @@ func (s *DB) Occurrences(ctx context.Context, q store.OccurrenceQuery) ([]store.
 	if !q.Since.IsZero() {
 		where += " AND (resolved = 0 OR resolved >= ?)"
 		args = append(args, ms(q.Since))
+	}
+	if !q.OpenAt.IsZero() {
+		where += " AND opened <= ? AND (resolved = 0 OR resolved > ?)"
+		args = append(args, ms(q.OpenAt), ms(q.OpenAt))
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT cluster, signal, opened, uid, resource, kind, namespace, name, type,
 		severity, resolved, count, evidence, message, owner, last_seen, resolved_from FROM occurrences WHERE `+where+
@@ -808,7 +969,7 @@ func (s *DB) DeleteCluster(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"changes", "versions", "gaps", "transitions", "occurrences", "clusters"} {
+	for _, table := range []string{"changes", "versions", "gaps", "transitions", "occurrences", "complete", "bookmarks", "clusters"} {
 		col := "cluster"
 		if table == "clusters" {
 			col = "id"
@@ -847,29 +1008,35 @@ func (s *DB) Heartbeat(ctx context.Context, now time.Time) (time.Time, error) {
 // --- Retention ---
 
 // Retain deletes what p no longer keeps: by age first, then the oldest rows
-// while the database is over its cap. A version is kept, however old, while
-// it is pinned or is the newest version of an object that still exists:
-// it's the state the ledger compares a fresh list with.
+// while the database is over its cap.
+//
+// By age, every moment of the window stays whole (store.Policy): a version
+// goes once the version that replaced it is older than the window, and a
+// health transition once the one after it is. An object's newest version is
+// kept while the object exists, and pinned versions are kept however old.
+// Each run records the oldest moment it left whole, per cluster and class
+// (CompleteSince).
 func (s *DB) Retain(ctx context.Context, p store.Policy, now time.Time) (store.Retained, error) {
 	var r store.Retained
 	if err := s.check(); err != nil {
 		return r, err
 	}
+	// ?1 is the window's start for the entry's class.
 	byAge := []struct {
 		table, where string
 		age          time.Duration
 	}{
-		{"changes", "class = 'changes' AND seen < ?", p.Changes},
-		{"changes", "class = 'pods' AND seen < ?", p.Pods},
-		{"versions", "class = 'changes' AND seen < ? AND " + olderVersion, p.Changes},
-		{"versions", "class = 'pods' AND seen < ? AND " + olderVersion, p.Pods},
+		{"changes", "class = 'changes' AND seen < ?1", p.Changes},
+		{"changes", "class = 'pods' AND seen < ?1", p.Pods},
+		{"versions", "class = 'changes' AND " + replacedBefore, p.Changes},
+		{"versions", "class = 'pods' AND " + replacedBefore, p.Pods},
 		// Only once a deleted object's older versions are gone (above), so
 		// an older version never becomes its newest and brings it back.
-		{"versions", "class = 'changes' AND seen < ? AND " + deletedObject, p.Changes},
-		{"versions", "class = 'pods' AND seen < ? AND " + deletedObject, p.Pods},
-		{"gaps", "to_ms < ?", p.Health},
-		{"transitions", "at < ?", p.Health},
-		{"occurrences", "resolved <> 0 AND resolved < ?", p.Health},
+		{"versions", "class = 'changes' AND seen < ?1 AND " + deletedObject, p.Changes},
+		{"versions", "class = 'pods' AND seen < ?1 AND " + deletedObject, p.Pods},
+		{"gaps", "to_ms < ?1", p.Health},
+		{"transitions", transitionReplacedBefore, p.Health},
+		{"occurrences", "resolved <> 0 AND resolved < ?1", p.Health},
 	}
 	for _, d := range byAge {
 		if d.age <= 0 {
@@ -878,6 +1045,16 @@ func (s *DB) Retain(ctx context.Context, p store.Policy, now time.Time) (store.R
 		n, err := s.deleteWhere(ctx, d.table, d.where, ms(now.Add(-d.age)))
 		r.ByAge += n
 		if err != nil {
+			return r, err
+		}
+	}
+	for class, age := range map[string]time.Duration{store.ClassChanges: p.Changes, store.ClassPods: p.Pods, store.ClassHealth: p.Health} {
+		if age <= 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO complete (cluster, class, since) SELECT id, ?, ? FROM clusters
+			WHERE true ON CONFLICT (cluster, class) DO UPDATE SET since = max(since, excluded.since)`,
+			class, ms(now.Add(-age))); err != nil {
 			return r, err
 		}
 	}
@@ -910,14 +1087,24 @@ func (s *DB) Retain(ctx context.Context, p store.Policy, now time.Time) (store.R
 	return r, nil
 }
 
-// Which versions retention may remove. The newest version of an object
-// stays while the object exists. A deleted object's last version goes only
-// after its older ones, so none of them is ever left as its newest.
+// Which rows retention may remove, as conditions on their table. ?1, where
+// there is one, is the window's start.
 const (
-	olderVersion = `pinned = 0 AND version < (SELECT max(version) FROM versions w
-		WHERE w.cluster = versions.cluster AND w.uid = versions.uid)`
+	// A version replaced before ?1: it wasn't current at any moment since.
+	// The newest version of an object has nothing after it, so it stays
+	// while the object exists.
+	replacedBefore = `pinned = 0 AND EXISTS (SELECT 1 FROM versions w
+		WHERE w.cluster = versions.cluster AND w.uid = versions.uid AND w.version > versions.version AND w.seen < ?1)`
+	// A deleted object's last version goes only after its older ones, so
+	// none of them is ever left as its newest.
 	deletedObject = `pinned = 0 AND deleted = 1 AND NOT EXISTS (SELECT 1 FROM versions w
 		WHERE w.cluster = versions.cluster AND w.uid = versions.uid AND w.version < versions.version)`
+	// A transition replaced before ?1, or older than ?1 and about an
+	// object history no longer has a version of. An object's newest
+	// transition is its health now, and stays while the object is known.
+	transitionReplacedBefore = `(EXISTS (SELECT 1 FROM transitions n
+		WHERE n.cluster = transitions.cluster AND n.uid = transitions.uid AND n.at > transitions.at AND n.at < ?1)
+		OR (at < ?1 AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.cluster = transitions.cluster AND v.uid = transitions.uid)))`
 )
 
 func (s *DB) deleteWhere(ctx context.Context, table, where string, args ...any) (int64, error) {
@@ -936,40 +1123,94 @@ func (s *DB) deleteWhere(ctx context.Context, table, where string, args ...any) 
 	}
 }
 
+// What retention by size may remove, oldest first. Each query gives a row's
+// rowid, cluster and class, and the moment from which history is whole
+// without it: for a version or transition, when the one after it came.
+type sizeRule struct{ table, query string }
+
+var bySize = struct{ first, then []sizeRule }{
+	first: []sizeRule{
+		{"changes", `SELECT rowid, cluster, '', 0 FROM changes ORDER BY seen`},
+		{"versions", `SELECT rowid, cluster, class, replaced FROM (SELECT rowid, cluster, class,
+			(SELECT min(w.seen) FROM versions w WHERE w.cluster = v.cluster AND w.uid = v.uid AND w.version > v.version) AS replaced
+			FROM versions v WHERE pinned = 0) WHERE replaced IS NOT NULL ORDER BY replaced`},
+		{"versions", `SELECT rowid, cluster, class, seen FROM versions WHERE ` + deletedObject + ` ORDER BY seen`},
+	},
+	then: []sizeRule{
+		{"transitions", `SELECT rowid, cluster, 'health', replaced FROM (SELECT rowid, cluster,
+			coalesce((SELECT min(n.at) FROM transitions n WHERE n.cluster = t.cluster AND n.uid = t.uid AND n.at > t.at),
+				CASE WHEN NOT EXISTS (SELECT 1 FROM versions v WHERE v.cluster = t.cluster AND v.uid = t.uid) THEN t.at END) AS replaced
+			FROM transitions t) WHERE replaced IS NOT NULL ORDER BY replaced`},
+		{"occurrences", `SELECT rowid, cluster, 'health', resolved FROM occurrences WHERE resolved <> 0 ORDER BY resolved`},
+		{"gaps", `SELECT rowid, cluster, 'health', to_ms FROM gaps ORDER BY to_ms`},
+	},
+}
+
 // deleteOldest deletes a batch of the oldest rows retention may remove:
-// changes and versions first, then health history.
+// changes and versions first, then health history. It moves each cluster's
+// CompleteSince past what it removed.
 func (s *DB) deleteOldest(ctx context.Context) (int64, error) {
 	var total int64
-	for _, d := range []struct{ table, where, order string }{
-		{"changes", "1 = 1", "seen"},
-		{"versions", olderVersion, "seen"},
-		{"versions", deletedObject, "seen"},
-	} {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM `+d.table+` WHERE rowid IN (SELECT rowid FROM `+d.table+
-			` WHERE `+d.where+` ORDER BY `+d.order+` LIMIT `+strconv.Itoa(sizeBatch)+`)`)
-		if err != nil {
-			return total, err
+	for _, set := range [][]sizeRule{bySize.first, bySize.then} {
+		for _, d := range set {
+			n, err := s.deleteTracked(ctx, d.table, d.query)
+			total += n
+			if err != nil {
+				return total, err
+			}
 		}
-		n, _ := res.RowsAffected()
-		total += n
-	}
-	if total > 0 {
-		return total, nil
-	}
-	for _, d := range []struct{ table, where, order string }{
-		{"transitions", "1 = 1", "at"},
-		{"occurrences", "resolved <> 0", "resolved"},
-		{"gaps", "1 = 1", "to_ms"},
-	} {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM `+d.table+` WHERE rowid IN (SELECT rowid FROM `+d.table+
-			` WHERE `+d.where+` ORDER BY `+d.order+` LIMIT `+strconv.Itoa(sizeBatch)+`)`)
-		if err != nil {
-			return total, err
+		if total > 0 {
+			return total, nil
 		}
-		n, _ := res.RowsAffected()
-		total += n
 	}
 	return total, nil
+}
+
+// deleteTracked deletes the first sizeBatch rows query picks and records,
+// per cluster and class, the latest moment the deleted rows leave whole.
+func (s *DB) deleteTracked(ctx context.Context, table, query string) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, query+` LIMIT `+strconv.Itoa(sizeBatch))
+	if err != nil {
+		return 0, err
+	}
+	var rowids []any
+	whole := map[[2]string]int64{}
+	for rows.Next() {
+		var rowid, t int64
+		var cluster, class string
+		if err := rows.Scan(&rowid, &cluster, &class, &t); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rowids = append(rowids, rowid)
+		if k := [2]string{cluster, class}; class != "" && t > whole[k] {
+			whole[k] = t
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(rowids) == 0 {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE rowid IN (`+marks(len(rowids))+`)`, rowids...)
+	if err != nil {
+		return 0, err
+	}
+	for k, t := range whole {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO complete (cluster, class, since) VALUES (?, ?, ?)
+			ON CONFLICT (cluster, class) DO UPDATE SET since = max(since, excluded.since)`, k[0], k[1], t); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // cap is the size the database may use under p, in bytes; 0 for no cap.

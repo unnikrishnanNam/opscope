@@ -54,12 +54,12 @@ or "turned off" from an error:
 ```json
 {
   "status": "ok",
-  "version": "v1.7.0",
+  "version": "v1.8.0",
   "store": {
     "backend": "embedded",
     "state": "ok",
     "path": "/data/opscope.db",
-    "schema": 1,
+    "schema": 5,
     "size": 4194304,
     "filesystem": 1063256064,
     "since": "2026-12-05T10:00:00Z",
@@ -407,6 +407,24 @@ its counts but no `top`. `issues` are the warning and critical issues that opene
 the namespace, if one is given; the other filters don't apply to them). Without a history store,
 `stored` is `false` and the rest is empty.
 
+With `?health=1`, the answer adds `health`, one entry for each bucket: the most objects that were
+`failing` and `degraded` at any one moment of it, in the namespace if one is given (the other
+filters don't apply). It's read from the health history, and an object stops counting when it's
+deleted.
+
+```json
+"health": [{ "from": "2026-12-05T10:30:00Z", "failing": 2, "degraded": 1 }],
+"moments": ["2026-12-05T10:41:12.004Z", "2026-12-05T10:43:00.518Z"],
+"completeSince": "2026-11-30T08:01:02.310Z"
+```
+
+It also adds `moments`: every moment in the range at which something in the namespace changed (a
+change, a health transition, either end of a gap), oldest first. Between two of them the cluster's
+state as history keeps it is the same, so the Topology page's scrubber snaps to them. Only the newest
+5,000 are listed; `momentsCut` is `true` when there were more. `completeSince` is the oldest moment
+`?at=` can rebuild: when history's first lists were all recorded, and no older than retention keeps
+whole.
+
 ### `GET /api/clusters/{id}/changes/{change}`
 
 One change by its `id`, with its diff: `diff` lists each changed `field` with its `path`
@@ -722,6 +740,69 @@ kinds to follow, comma-separated). A walk reaches a Node, StorageClass or Gatewa
 go on through it, unless it starts there. Node IDs are passed in the query string, since a
 placeholder's has slashes. An unknown node is `404`, a bad parameter `400`.
 
+### The graph at a moment
+
+Every graph endpoint also takes `?at=`, a moment in RFC 3339 (`2026-12-07T14:02:00Z`, with or
+without fractions of a second). The answer is the graph as it was then, rebuilt from the history
+store: `namespace` and the cluster-wide kinds, or the whole cluster without `namespace`. `at=now`,
+or no `at`, is the graph now, as above.
+
+```json
+{
+  "built": "history",
+  "at": "2026-12-07T14:02:00Z",
+  "uncertain": { "from": "2026-12-07T02:10:00Z", "to": "2026-12-07T14:30:00Z", "reason": "opscope_stopped" },
+  "partial": [
+    { "resource": "endpointslices", "code": "not_recorded", "reason": "history doesn't keep EndpointSlices; Services show the pods their selectors pick" },
+    { "resource": "pods", "code": "not_kept", "reason": "history keeps pods for a shorter time; it has them from 2026-12-05T09:00:00Z" }
+  ],
+  "nodes": ["…"],
+  "edges": ["…"]
+}
+```
+
+- `built` is `history`, and `at` the moment asked for.
+- `uncertain` is set when Opscope wasn't watching at that moment: changes made in the gap were
+  recorded when it noticed them, at the gap's end, so the graph may show objects as they were
+  before the gap.
+- `partial` adds two codes to the live ones: `not_recorded` for kinds history doesn't keep
+  (EndpointSlices, so there are no `endpoints` edges: Services still `select` their pods), and
+  `not_kept` for kinds it no longer keeps that far back (pods are kept for less time than other
+  objects). A kind Opscope can't read in the cluster now is named as it is live.
+- A node has no `status` text: history doesn't keep status. Its `health` is its health at that
+  moment, from the health history. Its `resourceVersion` is that of its last recorded change of
+  spec or metadata, not of later status updates, so it can be older than the live one.
+- A moment history can't give is `409`, with `code` `before_history` (before history began, or
+  older than retention keeps whole: `historySince` says from when it can) or `no_history`
+  (there's no history store). A moment after now is `400` with `code` `not_yet`.
+
+### `GET /api/clusters/{id}/graph/compare?namespace=&from=&to=`
+
+How a namespace (or, without `namespace`, the whole cluster) changed from one moment to another.
+`from` is needed; `to` is a moment or `now` (the default). Both are read from history, `now`
+too, a couple of seconds back: compared with the live graph, nearly every pod would show as
+changed for its status updates alone.
+
+```json
+{
+  "from": { "built": "history", "at": "2026-12-07T14:00:00Z", "partial": [] },
+  "to": { "built": "history", "at": "2026-12-07T15:00:00Z", "partial": [] },
+  "nodes": [
+    { "id": "…", "kind": "Pod", "name": "web-5d8c-x1", "…": "…", "compare": "removed" },
+    { "id": "…", "kind": "ConfigMap", "name": "flags", "…": "…", "compare": "changed", "changed": ["version", "edges"] }
+  ],
+  "edges": [{ "id": "…", "from": "…", "to": "…", "kind": "selects", "…": "…", "compare": "added" }],
+  "counts": { "added": 4, "removed": 1, "changed": 3 }
+}
+```
+
+`nodes` and `edges` are both moments together, each as it is at `to` where it's in both. Each
+node's `compare` is `added` (only at `to`), `removed` (only at `from`), `changed` or `same`; a
+changed node's `changed` says what differs: `version` (another resourceVersion), `presence`,
+`health`, `edges` (an edge to or from it came or went). An edge is `added`, `removed` or `same`.
+The changes that explain the difference are `/changes?namespace=&since=&until=` with the same
+moments. Errors are as for `?at=`; `from` at or after `to` is `400`.
+
 ### `GET /api/clusters/{id}/graph/find?resource=&namespace=&name=&depth=`
 
 One object, named the way pages name it, and everything one edge away, or `depth` edges either
@@ -757,6 +838,70 @@ Graph search, as the command palette asks it. `q` is `using <name>` (what has an
 of that name) or `on <node>` (what runs on that node), with an optional kind first: `pods using
 db-creds`, `what runs on node-3`. `<name>` can be `namespace/name`. With `namespace`, only answers
 in that namespace or cluster-wide count. A phrase it can't read is `400`, with what it can.
+
+## Bookmarks and the post-mortem export
+
+The time machine's bookmarks are names for moments, kept in the history store and shared by everyone
+who can open Opscope. Without a history store, these endpoints answer `409` with `code`
+`no_history`.
+
+### `GET /api/clusters/{id}/bookmarks`
+
+```json
+{
+  "bookmarks": [
+    { "cluster": "lab", "id": "9f2c41d07a3be815", "namespace": "shop", "name": "before the 14:00 deploy", "at": "2026-12-07T13:58:00Z", "created": "2026-12-07T15:10:22.401Z" }
+  ]
+}
+```
+
+Oldest moment first. A bookmark without `namespace` is for the whole cluster.
+
+### `POST /api/clusters/{id}/bookmarks`
+
+Adds one: `{"name": "before the 14:00 deploy", "namespace": "shop", "at": "2026-12-07T13:58:00Z"}`.
+`name` is 1 to 100 characters, `namespace` is optional, and `at` is a moment in RFC 3339 that has
+happened. Answers `201` with the bookmark. A cluster keeps at most 500: the next is a `409`.
+
+### `DELETE /api/clusters/{id}/bookmarks/{bookmark}`
+
+Removes one: `204`, or `404` when there's no such bookmark.
+
+### `GET /api/clusters/{id}/export?namespace=&from=&to=`
+
+A window of one namespace's history in one file, as a download
+(`opscope-<cluster>-<namespace>-<from>-<to>.json`). `from` is needed; `to` is a moment or, left
+out, now.
+
+```json
+{
+  "schema": "opscope.postmortem/v1",
+  "opscope": "v1.8.0",
+  "cluster": "lab",
+  "clusterName": "lab",
+  "namespace": "shop",
+  "from": "2026-12-07T13:00:00Z",
+  "to": "2026-12-07T15:00:00Z",
+  "exported": "2026-12-07T15:12:40Z",
+  "historySince": "2026-11-30T08:01:02.31Z",
+  "notes": ["Objects are as history keeps them: …"],
+  "state": { "at": "2026-12-07T13:00:00Z", "objects": [{ "resource": { "…": "…" }, "version": 4, "resourceVersion": "48211", "seen": "…", "object": { "…": "…" } }] },
+  "changes": [{ "id": "…", "op": "updated", "seen": "…", "actor": { "…": "…" }, "summary": "memory limit 512Mi → 256Mi", "diff": ["…"] }],
+  "transitions": [{ "uid": "…", "from": "healthy", "to": "failing", "at": "…" }],
+  "signals": [{ "signal": "…", "type": "oom_killed", "opened": "…", "resolved": "…", "…": "…" }],
+  "gaps": [{ "from": "…", "to": "…", "reason": "opscope_stopped" }]
+}
+```
+
+- `schema` names the file's shape; a change to it is a new version.
+- `state` is the namespace's objects as history kept them at `from`: metadata and spec, without
+  status. A ConfigMap's or Secret's `data` has its keys, each `"(value not kept)"`: values are never
+  kept, and the hashes history keeps of them aren't in the file either. Pods are left out when
+  `from` is older than history keeps pods, and `notes` says so.
+- `changes` are oldest first, each with its diff, at most 5,000 (`changesCut` when there were more).
+  `transitions` are the namespace's health changes in the window; `signals` the occurrences open at
+  some moment of it; `gaps` the times Opscope wasn't watching.
+- A `from` older than history is a `409` with `code` `before_history` and `historySince`.
 
 ## Usage
 

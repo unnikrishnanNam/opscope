@@ -109,6 +109,11 @@ type ledgerCluster struct {
 	health  map[string]store.Transition
 	readyAt time.Time
 	pinned  time.Time // when last known good versions were last checked
+	// baseline is set while a new history is taking its first lists:
+	// until every kind is recorded, what was already in the cluster is only
+	// partly there. Once it is, the store is told history is whole from
+	// then (MarkComplete), so the time machine doesn't start before.
+	baseline bool
 }
 
 // entry is what the ledger keeps in memory about one object: enough to
@@ -297,6 +302,13 @@ func (l *Ledger) tick(ctx context.Context, c *ledgerCluster) {
 	for resource, from := range c.lost {
 		l.reconcile(ctx, c, resource, from)
 	}
+	if c.baseline && len(c.lost) == 0 && l.firstListsDone(c.id) {
+		if err := l.store.MarkComplete(ctx, c.id, l.now()); err != nil {
+			l.logger.Warn("couldn't record when a cluster's history became whole", "cluster", c.id, "error", err)
+		} else {
+			c.baseline = false
+		}
+	}
 	if now := l.now(); now.Sub(c.pinned) >= pinEvery {
 		l.pinLastKnownGood(ctx, c, now)
 		c.pinned = now
@@ -368,6 +380,7 @@ func (l *Ledger) prepare(ctx context.Context, c *ledgerCluster) {
 		return
 	}
 	c.known = rec.Since.Before(now)
+	c.baseline = !c.known
 	c.started, c.digests = map[string]containerStart{}, map[string]string{}
 	c.health = map[string]store.Transition{}
 	transitions, err := l.store.Transitions(ctx, store.TransitionQuery{Cluster: c.id, Limit: transitionsLimit})
@@ -737,4 +750,26 @@ func ownerUID(obj []byte) string {
 		}
 	}
 	return ""
+}
+
+// firstListsDone says every kind the ledger records has been read once:
+// cached with its first list, or settled as one that can't be cached
+// (forbidden, not installed, read per namespace). Until then, a new
+// history isn't whole. A collector that has only just started lists no
+// kinds at all, and then there's nothing left to reconcile without
+// anything having been read, so that isn't done either.
+func (l *Ledger) firstListsDone(cluster string) bool {
+	status, ok := l.feed.Modes(cluster)
+	if !ok || len(status.Kinds) == 0 {
+		return false
+	}
+	for _, k := range status.Kinds {
+		if notRecorded[k.Resource] {
+			continue
+		}
+		if k.Mode == collector.ModePending || (k.Mode == collector.ModeWatch || k.Mode == collector.ModePoll) && !k.Synced {
+			return false
+		}
+	}
+	return true
 }

@@ -30,6 +30,7 @@ import (
 	"opscope/internal/server"
 	"opscope/internal/signals"
 	"opscope/internal/signals/logs"
+	"opscope/internal/state"
 	"opscope/internal/store"
 )
 
@@ -206,6 +207,25 @@ func main() {
 		}
 		return &graph.Health{State: h.State, Since: h.Since, Signals: h.Signals}
 	})
+	// The time machine: graphs of the past, rebuilt from the history store,
+	// with health from the Signal engine's history.
+	if history != nil {
+		past := state.New(history)
+		past.SetHealth(func(ctx context.Context, cluster string, at time.Time) (func(resource, uid string) *graph.Health, error) {
+			fn, err := issues.HealthAt(ctx, cluster, at)
+			if fn == nil || err != nil {
+				return nil, err
+			}
+			return func(resource, uid string) *graph.Health {
+				h := fn(resource, uid)
+				if h == nil {
+					return nil
+				}
+				return &graph.Health{State: h.State, Since: h.Since, Signals: h.Signals}
+			}, nil
+		})
+		graphs.SetPast(past)
+	}
 	collectors.Follow(manager)
 
 	// 1. Clusters from the environment. A broken setting here is a mistake

@@ -145,6 +145,10 @@ backend/                  Go server
                           ledger.go records every change from the bus, reconcile.go catches up after
                           a gap, effective.go records what containers start with, lkg.go works out
                           the last known good, sidebyside.go lines two versions up
+  internal/state/         the time machine's past: a namespace at a moment, read from the change
+                          log's versions and decoded back into the types the live cache holds
+                          (Decode); the graph engine reads it through graph.Past (past.go there
+                          rebuilds and caches graphs of the past, compare.go compares two)
   internal/metrics/       live usage from metrics-server and the in-memory history; volumes.go reads
                           volume usage from the kubelets
   internal/store/         the history store's interface and models, the batched writer and
@@ -334,6 +338,31 @@ test.
 New recorded cases for the diff, actors and tags come from a kind cluster:
 `internal/changes/testdata/record.sh` makes each change the way its tool makes it and saves the
 object before and after.
+
+### Making a kind appear on the map in the past
+
+The time machine rebuilds a namespace at a moment from the versions the Change log keeps, and the
+graph's builders run on them as they do on the live copy. A kind in `NodeKinds` that the collector
+watches is recorded and comes back by itself; what to check:
+
+- **It's recorded.** The ledger skips the kinds in `notRecorded` in `internal/changes/ledger.go`
+  (Events, Endpoints, EndpointSlices, Leases). A kind the graph holds but history doesn't keep
+  goes in `notRecorded` in `internal/graph/past.go` too, with the reason the map shows for it.
+- **Its changes are real.** History keeps a version for each change of an object's spec or
+  metadata; a field that moves by itself needs a noise rule (above), or the bar fills with changes
+  nobody made.
+- **It decodes.** `state.Decode` turns a version back into the type the live cache holds: typed
+  through client-go's scheme for built-in kinds, unstructured for custom ones (`Custom` in
+  `resources`). A kind whose `data` the ledger replaces with hashes goes in `withData` there.
+- **Its builder reads spec and metadata.** History drops `status`, so an edge read from status
+  would be on the live map and missing in the past.
+- **It refers across namespaces?** Then it goes in `crossNamespace` in `past.go`, so a namespace's
+  past reads it from every namespace, as the live graph does.
+
+Then `TestHistoryMatchesLive` in `internal/state` (add the kind to the scenarios it reads, or to its
+hand-made objects) checks that the past equals the live map of the same objects, and
+`TestTimeMachineAgainstCluster` in `backend/` checks it against a running Opscope and a kind
+cluster (its comment says how to run it).
 
 ### Adding commands
 

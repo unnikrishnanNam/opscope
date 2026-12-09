@@ -74,6 +74,14 @@ type world struct {
 	stoppedAt  time.Time // when Opscope last stopped, from history
 	completeAt time.Time // when the world first had every kind it can read
 
+	// settling is set on a live world until it has every kind it can read
+	// (or settleBy has passed): nothing is evaluated while it is, since a
+	// detector that can't see a kind yet finds the wrong thing (a Service
+	// "healthy" before its pods are listed, a route's backend "missing"
+	// before Services are). Then everything is evaluated once (settle).
+	settling bool
+	settleBy time.Time
+
 	out []bus.Event // to publish once the engine lets go of its lock
 }
 
@@ -299,6 +307,9 @@ func (w *world) indexEvent(e *corev1.Event) {
 // evaluate runs an object's detectors and brings its signals in line with
 // what they find.
 func (w *world) evaluate(uid string, now time.Time) {
+	if w.settling {
+		return
+	}
 	resource, ok := w.resourceOf[uid]
 	if !ok || resource == "events" || w.stale[resource] {
 		return
@@ -514,6 +525,9 @@ func (w *world) snapshot(id string) json.RawMessage {
 // updateHealth works out an object's health from its open signals and
 // records a change. Objects of a kind no detector reads have no health.
 func (w *world) updateHealth(uid string, now time.Time) {
+	if w.settling {
+		return
+	}
 	resource := w.resourceOf[uid]
 	if len(w.reg.For(resource)) == 0 {
 		return
@@ -796,4 +810,22 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// settle ends a live world's first read: every object a detector reads is
+// evaluated, with every kind there is to see. Restored signals found again
+// continue; restored health that's still right isn't recorded again.
+func (w *world) settle(now time.Time) {
+	if !w.settling {
+		return
+	}
+	w.settling = false
+	for _, resource := range sortedKeys(w.objects) {
+		if len(w.reg.For(resource)) == 0 {
+			continue
+		}
+		for _, uid := range sortedKeys(w.objects[resource]) {
+			w.evaluate(uid, now)
+		}
+	}
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardKind, pageOf, shape, statusSummary, unreadable, worstHealth } from "./view.js";
+import { cardKind, compareOf, pageOf, shape, statusSummary, unreadable, worstHealth } from "./view.js";
 
 // Answers shaped like GET /graph/…: node(id) for "resource/namespace/name".
 const KINDS = {
@@ -147,13 +147,18 @@ describe("statusSummary", () => {
       "2 Running, 1 Pending, 1 Unknown",
     );
   });
+  it("says nothing for pods with no status at all: a map of the past", () => {
+    expect(statusSummary([{ status: "" }, {}])).toBe("");
+  });
 });
 
 describe("unreadable", () => {
-  it("leaves out kinds the cluster doesn't have", () => {
+  it("leaves out kinds the cluster doesn't have, and those history leaves out", () => {
     const partial = [
       { resource: "gateways", code: "not_installed", reason: "not installed on this cluster" },
       { resource: "secrets", code: "forbidden", reason: "listing across all namespaces isn't allowed" },
+      { resource: "endpointslices", code: "not_recorded", reason: "history doesn't keep them" },
+      { resource: "pods", code: "not_kept", reason: "kept for 3 days" },
     ];
     expect(unreadable(partial).map((p) => p.resource)).toEqual(["secrets"]);
     expect(unreadable(undefined)).toEqual([]);
@@ -175,6 +180,10 @@ describe("pageOf", () => {
   it("is the object's own page", () => {
     expect(pageOf("lab", present)).toEqual({ path: "/c/lab/network/services/shop/web", kind: "Service" });
   });
+  it("is none for an object removed between two compared moments", () => {
+    expect(pageOf("lab", { ...present, compare: "removed" })).toBeNull();
+    expect(pageOf("lab", { ...present, compare: "added" })).not.toBeNull();
+  });
   it("is a group's workload's page", () => {
     const group = { ...present, resource: "pods", kind: "Pod", name: "api", pods: { owner: "uid-api", ownerKind: "ReplicaSet", members: [] } };
     expect(pageOf("lab", group)).toEqual({ path: "/c/lab/workloads/replicasets/shop/api", kind: "ReplicaSet" });
@@ -184,5 +193,42 @@ describe("pageOf", () => {
     expect(pageOf("lab", { ...present, presence: "unknown" })).toBeNull();
     expect(pageOf("lab", { ...present, resource: undefined, kind: "Installation" })).toBeNull();
     expect(pageOf(undefined, present)).toBeNull();
+  });
+});
+
+describe("compareOf: a group of pods between two moments", () => {
+  it("is added or removed when every pod was, changed when any was", () => {
+    expect(compareOf([{ compare: "added" }, { compare: "added" }])).toEqual({ compare: "added", compareNote: "2 added" });
+    expect(compareOf([{ compare: "removed" }, { compare: "removed" }])).toEqual({ compare: "removed", compareNote: "2 removed" });
+    expect(compareOf([{ compare: "added" }, { compare: "removed" }, { compare: "same" }])).toEqual({
+      compare: "changed",
+      compareNote: "1 added, 1 removed",
+    });
+    expect(compareOf([{ compare: "same" }, { compare: "same" }])).toEqual({ compare: "same" });
+  });
+  it("is nothing when not comparing", () => {
+    expect(compareOf([{}, {}])).toEqual({});
+  });
+  it("marks an edge from a group same unless every pod's edge came or went", () => {
+    const pod = (name, compare) => ({ id: name, resource: "pods", kind: "Pod", namespace: "shop", name, presence: "present", compare });
+    const answer = {
+      nodes: [
+        { id: "d", resource: "deployments", kind: "Deployment", namespace: "shop", name: "web", presence: "present", compare: "same" },
+        { id: "cm", resource: "configmaps", kind: "ConfigMap", namespace: "shop", name: "cfg", presence: "present", compare: "same" },
+        pod("a", "removed"),
+        pod("b", "added"),
+      ],
+      edges: [
+        { id: "da", from: "d", to: "a", kind: "owns", compare: "removed" },
+        { id: "db", from: "d", to: "b", kind: "owns", compare: "added" },
+        { id: "acm", from: "a", to: "cm", kind: "references", compare: "removed" },
+        { id: "bcm", from: "b", to: "cm", kind: "references", compare: "added" },
+      ],
+    };
+    const v = shape(answer);
+    const group = v.nodes.find((n) => n.pods);
+    expect(group.compare).toBe("changed");
+    expect(group.compareNote).toBe("1 added, 1 removed");
+    expect(v.edges.map((e) => e.compare)).toEqual(["same", "same"]);
   });
 });
