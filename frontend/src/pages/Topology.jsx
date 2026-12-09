@@ -15,7 +15,7 @@ import { ChangesIcon, CloseIcon, FlagIcon, NamespaceIcon, SearchIcon, TopologyIc
 import { countOf, kindIcon, kindName } from "../graph/kinds.js";
 import { typedNamespace } from "../namespaces.js";
 import { detailPath } from "../sections.js";
-import { atParam, bookmarksFor, momentText, pairText, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
+import { atParam, bookmarksFor, momentText, pairText, rangeFor, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
 import TimeTools from "./TimeTools.jsx";
 import { GRAPH_KINDS, topologyRequest } from "./topologyRequest.js";
 import "./Topology.css";
@@ -54,8 +54,17 @@ export default function Topology({ page }) {
     path,
     past ? { keepKey: request.key } : { refreshMs: REFRESH_MS, live: [...GRAPH_KINDS, "issues"], keepKey: request.key },
   );
-  // The scrubber's timeline: changes, health and moments in the namespace.
-  const range = scrubRange(params);
+  // The scrubber's timeline: changes, health and moments in the namespace,
+  // over the range asked for, or a longer one when the moment shown is
+  // older (a bookmark, a link): the URL then says the range shown.
+  const askedRange = scrubRange(params);
+  const range = rangeFor(askedRange, [at, request.compare?.from ?? null]);
+  useEffect(() => {
+    if (range === askedRange) return;
+    const next = new URLSearchParams(params);
+    next.set("range", range);
+    setParams(next, { replace: true });
+  }, [range, askedRange, params, setParams]);
   const timeline = useApi(base && request.mode !== "pick" && request.namespace ? timelinePathFor(cluster.id, request.namespace, range) : null, {
     refreshMs: REFRESH_MS,
     live: "changes",
@@ -168,8 +177,10 @@ export default function Topology({ page }) {
   );
   // The namespace list, when no namespace is picked: object counts from the name index.
   const names = useApi(base && request.mode === "pick" ? `${base}/names` : null, { refreshMs: REFRESH_MS, live: GRAPH_KINDS });
-  // Whether a namespace with an empty map exists: a link can name one this cluster doesn't have.
-  const emptyNamespace = request.mode === "namespace" && data && !data.nodes?.length;
+  // Whether a namespace with an empty map exists: a link can name one this
+  // cluster doesn't have. In the past it may have existed then, whatever
+  // the cluster holds now, so that's not asked.
+  const emptyNamespace = request.mode === "namespace" && !past && data && !data.nodes?.length;
   const namespaces = useApi(base && emptyNamespace ? `${base}/namespaces` : null, { live: "namespaces" });
 
   // A namespace card, the clear button or an empty state's link goes away
@@ -314,6 +325,16 @@ function MapOf({ request, data, error, cluster, namespaces, onAt, onCompare, onC
   }
   if (!answer) return <Skeleton height={480} />;
   if (answer.nodes.length === 0) {
+    // An empty map in the past is still that moment: say which, with the
+    // way back to now and any gap, and that it was empty then.
+    if (answer.built === "history") {
+      return (
+        <>
+          <PastNotes request={request} answer={answer} onAt={onAt} onCompare={onCompare} onCompareWithNow={onCompareWithNow} />
+          <Nothing request={request} cluster={cluster} past />
+        </>
+      );
+    }
     if (request.mode === "namespace" && !namespaces.data && !namespaces.error) return <Skeleton height={480} />;
     return <Nothing request={request} namespaces={namespaces.data} cluster={cluster} />;
   }
@@ -518,9 +539,27 @@ function PastError({ error, storeOff, onAt }) {
 
 // Nothing says why there's no map: a search that matched nothing, a
 // namespace this cluster doesn't have, or one with nothing the topology
-// holds. (A map around an object always has the object.)
-function Nothing({ request, namespaces, cluster }) {
+// holds. (A map around an object always has the object.) In the past
+// (past), it says so of that moment: the namespace may not have existed
+// yet, or no longer.
+function Nothing({ request, namespaces, cluster, past = false }) {
   const { pathname } = useLocation();
+  if (past) {
+    const when = request.compare ? "at either moment" : `at ${momentText(request.at)}`;
+    if (request.mode === "search") {
+      return (
+        <EmptyState icon={SearchIcon} title={`Nothing matched “${request.q}” then`}>
+          Nothing in history matched it {when}.
+        </EmptyState>
+      );
+    }
+    return (
+      <EmptyState icon={TopologyIcon} title={`Nothing to map in ${request.namespace} then`}>
+        {request.namespace} had no workloads, pods, Services, routes, config or storage {when}. It may not have existed
+        yet, or had been deleted.
+      </EmptyState>
+    );
+  }
   if (request.mode === "search") {
     return (
       <EmptyState icon={SearchIcon} title={`Nothing matches “${request.q}”`}>

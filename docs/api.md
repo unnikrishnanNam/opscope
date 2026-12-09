@@ -414,9 +414,17 @@ deleted.
 
 ```json
 "health": [{ "from": "2026-12-05T10:30:00Z", "failing": 2, "degraded": 1 }],
+"healthSteps": [
+  { "at": "2026-12-05T10:30:00Z", "failing": 1, "degraded": 0 },
+  { "at": "2026-12-05T10:41:12.004Z", "failing": 2, "degraded": 1 }
+],
 "moments": ["2026-12-05T10:41:12.004Z", "2026-12-05T10:43:00.518Z"],
 "completeSince": "2026-11-30T08:01:02.310Z"
 ```
+
+A bucket is its stretch's worst, so it can't say the health at one moment: `healthSteps` does. It
+starts with the health at the first bucket's start and adds a step each time the counts changed; the
+health at a moment is the last step at or before it.
 
 It also adds `moments`: every moment in the range at which something in the namespace changed (a
 change, a health transition, either end of a gap), oldest first. Between two of them the cluster's

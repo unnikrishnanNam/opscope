@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   atParam,
+  beforeAndAfter,
   bookmarksFor,
   exportHref,
   healthAt,
@@ -10,6 +11,8 @@ import {
   nextMoment,
   parseAt,
   previousMoment,
+  rangeCovers,
+  rangeFor,
   scrubRange,
   snap,
   timelinePathFor,
@@ -89,17 +92,47 @@ describe("words", () => {
     expect(healthAt(timeline, t(9)).failing).toBe(1);
     expect(healthAt(timeline, t(30))).toBeNull();
   });
+  it("say the health at a moment from the steps, not the bucket's worst", () => {
+    // One fails at 14:05 and recovers at 14:07: the bucket from 14:00 says
+    // 1 failing, but at 14:03 and 14:08 nothing was.
+    const timeline = {
+      step: 600,
+      health: [{ from: "2026-12-07T14:00:00Z", failing: 1, degraded: 0 }],
+      healthSteps: [
+        { at: "2026-12-07T14:00:00Z", failing: 0, degraded: 0 },
+        { at: "2026-12-07T14:05:00Z", failing: 1, degraded: 0 },
+        { at: "2026-12-07T14:07:00Z", failing: 0, degraded: 1 },
+      ],
+    };
+    expect(healthAt(timeline, t(3)).failing).toBe(0);
+    expect(healthAt(timeline, t(5)).failing).toBe(1);
+    expect(healthAt(timeline, t(8))).toMatchObject({ failing: 0, degraded: 1 });
+    expect(healthAt(timeline, null)).toMatchObject({ failing: 0, degraded: 1 });
+    expect(healthAt(timeline, t(-5))).toBeNull();
+  });
 });
 
 describe("links into the time machine", () => {
-  it("open a namespace comparing before and after a change", () => {
-    const link = topologyLink("lab", { namespace: "shop", from: t(2) - 1, at: t(2) }, "?ns=other&range=6h&tab=history");
-    expect(link).toBe("/c/lab/topology?ns=shop&range=6h&from=2026-12-07T14%3A01%3A59.999Z&at=2026-12-07T14%3A02%3A00.000Z");
+  it("open a namespace comparing before and after a change, in the shortest range that holds it", () => {
+    const link = topologyLink("lab", { namespace: "shop", from: t(2) - 1, at: t(2), now: t(30) }, "?ns=other&range=24h&tab=history");
+    expect(link).toBe("/c/lab/topology?ns=shop&range=1h&from=2026-12-07T14%3A01%3A59.999Z&at=2026-12-07T14%3A02%3A00.000Z");
+    expect(new URLSearchParams(topologyLink("lab", { namespace: "shop", from: t(2), now: t(2) + 30 * 3600_000 }).split("?")[1]).get("range")).toBe("7d");
   });
   it("open an object's map at a moment", () => {
-    expect(topologyLink("lab", { object: "deployments/shop/web", at: t(2) })).toBe(
-      "/c/lab/topology?object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z",
+    expect(topologyLink("lab", { object: "deployments/shop/web", at: t(2), now: t(30) })).toBe(
+      "/c/lab/topology?object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z&range=1h",
     );
+  });
+  it("compare a change before and after what it caused", () => {
+    const iso = (m) => new Date(t(m)).toISOString();
+    // A rollout: its pods came over the next minute. Its object failing
+    // later isn't part of it: other changes may come in between.
+    const row = { seen: iso(2), children: [{ seen: iso(2) }, { seen: iso(3) }], after: { to: "failing", at: iso(5) } };
+    expect(beforeAndAfter(row)).toEqual({ from: t(2) - 1, at: t(3) });
+    // A change on its own is compared just before and after it.
+    expect(beforeAndAfter({ seen: iso(2) })).toEqual({ from: t(2) - 1, at: t(2) });
+    // One made while Opscope wasn't watching, from the gap's start.
+    expect(beforeAndAfter({ seen: iso(9), between: { from: iso(4) } })).toEqual({ from: t(4), at: t(9) });
   });
   it("turn comparing on and off", () => {
     const p = new URLSearchParams("ns=shop&at=2026-12-07T14:02:00.000Z");
@@ -126,5 +159,28 @@ describe("bookmarks and the export", () => {
       "/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z&to=2026-12-07T14%3A02%3A00.000Z",
     );
     expect(exportHref("lab", "shop", t(0), null)).toBe("/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z");
+  });
+});
+
+describe("the range a moment needs", () => {
+  const now = Date.UTC(2026, 11, 9, 17, 0);
+  const hoursAgo = (h) => now - h * 3600_000;
+  it("keeps the range asked for when it reaches back to the moment", () => {
+    expect(rangeFor("1h", [hoursAgo(0.5)], now)).toBe("1h");
+    expect(rangeFor("24h", [null], now)).toBe("24h");
+    expect(rangeCovers("1h", null, now)).toBe(true);
+  });
+  it("widens to the shortest that does, for a moment or the earlier of two", () => {
+    expect(rangeFor("1h", [hoursAgo(26)], now)).toBe("7d");
+    expect(rangeFor("1h", [hoursAgo(3)], now)).toBe("6h");
+    expect(rangeFor("6h", [null, hoursAgo(20)], now)).toBe("24h");
+    expect(rangeFor("24h", [hoursAgo(24 * 9)], now)).toBe("all");
+    expect(rangeCovers("7d", hoursAgo(26), now)).toBe(true);
+    expect(rangeCovers("24h", hoursAgo(26), now)).toBe(false);
+  });
+  it("lets the bar's start age a little before it widens", () => {
+    // Home put the handle at the 1h bar's start two minutes ago.
+    expect(rangeFor("1h", [hoursAgo(1) - 2 * 60_000], now)).toBe("1h");
+    expect(rangeFor("1h", [hoursAgo(1) - 10 * 60_000], now)).toBe("6h");
   });
 });

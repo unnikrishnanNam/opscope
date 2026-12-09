@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "../api.js";
 import Button from "../components/Button.jsx";
 import { TextInput } from "../components/Field.jsx";
@@ -23,6 +23,23 @@ export default function TimeTools({ clusterId, namespace, at, span, bookmarks, o
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const toggleId = useId();
+  // Where the keyboard goes once the form or a row it was in has gone,
+  // rather than the page: the Bookmark button after the form; after a
+  // removal, once the list has been read again, the Bookmarks button, or
+  // the Bookmark button when none is left.
+  const [refocus, setRefocus] = useState(null); // { to, count }
+  useEffect(() => {
+    if (!refocus || naming) return;
+    if (refocus.to === "list" && bookmarks.length === refocus.count) return;
+    const el = (refocus.to === "list" && document.getElementById(toggleId)) || document.getElementById(bookmarkId);
+    el?.focus();
+    setRefocus(null);
+  }, [refocus, naming, toggleId, bookmarkId, bookmarks.length]);
+  const stopNaming = () => {
+    setNaming(false);
+    setRefocus({ to: "bookmark" });
+  };
   const base = `/clusters/${encodeURIComponent(clusterId)}/bookmarks`;
 
   const save = async (e) => {
@@ -32,7 +49,7 @@ export default function TimeTools({ clusterId, namespace, at, span, bookmarks, o
     try {
       await api(base, { method: "POST", body: { name: name.trim(), namespace, at: new Date(at ?? Date.now()).toISOString() } });
       toast(`Bookmarked ${at === null ? "now" : momentText(at)} as “${name.trim()}”`);
-      setNaming(false);
+      stopNaming();
       setName("");
       onChanged();
     } catch (err) {
@@ -45,6 +62,7 @@ export default function TimeTools({ clusterId, namespace, at, span, bookmarks, o
     try {
       await api(`${base}/${encodeURIComponent(b.id)}`, { method: "DELETE" });
       toast(`Removed the bookmark “${b.name}”`);
+      setRefocus({ to: "list", count: bookmarks.length });
       onChanged();
     } catch (err) {
       toast(`Couldn't remove the bookmark: ${err.message}`, { tone: "error" });
@@ -62,12 +80,12 @@ export default function TimeTools({ clusterId, namespace, at, span, bookmarks, o
             aria-label={`Name for ${at === null ? "now" : momentText(at)}`}
             maxLength={100}
             autoFocus
-            onKeyDown={(e) => e.key === "Escape" && setNaming(false)}
+            onKeyDown={(e) => e.key === "Escape" && stopNaming()}
           />
           <Button type="submit" size="sm" variant="primary" disabled={!name.trim()} loading={busy}>
             Keep
           </Button>
-          <Button size="sm" onClick={() => setNaming(false)}>
+          <Button size="sm" onClick={stopNaming}>
             Cancel
           </Button>
         </form>
@@ -77,7 +95,7 @@ export default function TimeTools({ clusterId, namespace, at, span, bookmarks, o
         </Button>
       )}
       {bookmarks.length > 0 && (
-        <Button size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((o) => !o)}>
+        <Button id={toggleId} size="sm" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((o) => !o)}>
           Bookmarks ({bookmarks.length})
         </Button>
       )}

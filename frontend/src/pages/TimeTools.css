@@ -21,6 +21,19 @@
   margin-left: auto;
 }
 
+/* Its label names the window, two moments when comparing ("22:24:28, 10
+   minutes ago → 22:26:00, 9 minutes ago"): on a narrow screen it wraps
+   rather than widening the page. */
+.time-tools-export.button {
+  height: auto;
+  min-height: var(--control-sm);
+  max-width: 100%;
+  padding-block: 5px;
+  line-height: var(--leading-tight);
+  white-space: normal;
+  text-align: left;
+}
+
 .time-tools-list {
   flex-basis: 100%;
   margin: 0;

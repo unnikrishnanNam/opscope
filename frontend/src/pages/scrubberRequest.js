@@ -21,6 +21,30 @@ export function scrubRange(params) {
   return SCRUB_RANGES.some((x) => x.value === r) ? r : "24h";
 }
 
+const RANGE_MS = { "1h": 3600_000, "6h": 6 * 3600_000, "24h": 24 * 3600_000, "7d": 7 * 24 * 3600_000 };
+
+// rangeCovers says whether a range reaches back to a moment (null: now,
+// which every range does). A moment the handle was put at the bar's start
+// (Home, or dragged there) is a little older a minute later: it still
+// counts, within 5% of the range or a minute, rather than the range
+// growing under the handle.
+export function rangeCovers(range, ms, now = Date.now()) {
+  if (range === "all" || ms === null) return true;
+  const span = RANGE_MS[range];
+  return ms >= now - span - Math.max(60_000, span / 20);
+}
+
+// rangeFor is the range the scrubber shows moments in (null: now): the one
+// asked for if it reaches back to all of them, else the shortest that
+// does, so a moment never sits at the bar's start as if it were its
+// oldest.
+export function rangeFor(range, moments, now = Date.now()) {
+  const shown = moments.filter((m) => m !== null && m !== undefined);
+  const earliest = shown.length ? Math.min(...shown) : null;
+  if (rangeCovers(range, earliest, now)) return range;
+  return SCRUB_RANGES.find((r) => rangeCovers(r.value, earliest, now)).value;
+}
+
 // parseAt reads ?at=: a moment, or null for now (and for anything that
 // isn't a moment).
 export function parseAt(value) {
@@ -53,15 +77,31 @@ export function withCompare(params, ms) {
 
 // topologyLink is a link to the Topology page: a namespace's map, or an
 // object's, at a moment (at), or comparing two (from, at). search is the
-// page's own query, whose namespace and range it keeps.
-export function topologyLink(clusterId, { namespace, object, from, at } = {}, search = "") {
+// page's own query, whose namespace it keeps. The range is the shortest
+// that reaches back to the moments, so they aren't a sliver at the bar's
+// end.
+export function topologyLink(clusterId, { namespace, object, from, at, now = Date.now() } = {}, search = "") {
   const q = new URLSearchParams(search);
   for (const k of ["object", "q", "depth", "from", "at", "change", "tab", "compare"]) q.delete(k);
   if (namespace) q.set("ns", namespace);
   if (object) q.set("object", object);
   if (from !== undefined && from !== null) q.set("from", atParam(from));
   if (at !== undefined && at !== null) q.set("at", atParam(at));
+  const moments = [from, at].filter((m) => m !== undefined && m !== null);
+  if (moments.length) q.set("range", rangeFor("1h", moments, now));
   return `/c/${encodeURIComponent(clusterId)}/topology?${q}`;
+}
+
+// beforeAndAfter is what "Compare before and after" compares for a row of
+// the Changes page: from just before the change (or the start of the gap
+// it was made in) to once what it caused is in: its children, such as a
+// rollout's ReplicaSets and pods. So the map, and the export, show what it
+// did, and nothing else changed in between but by chance.
+export function beforeAndAfter(row) {
+  const seen = Date.parse(row.seen);
+  const from = row.between ? Date.parse(row.between.from) : seen - 1;
+  const ends = [seen, ...(row.children ?? []).map((c) => Date.parse(c.seen))];
+  return { from, at: Math.max(...ends.filter(Number.isFinite)) };
 }
 
 // exportHref is the post-mortem file for a window of a namespace (to null:
@@ -133,10 +173,23 @@ export function nextMoment(at, moments) {
   return null;
 }
 
-// healthAt is the health strip's bucket a moment falls in.
+// healthAt is the health at a moment (null: now): the timeline's health
+// step at or before it, exactly. A server without steps gives buckets,
+// each its stretch's worst, so then it's the bucket the moment falls in.
 export function healthAt(timeline, ms) {
-  const step = (timeline?.step ?? 0) * 1000;
+  const steps = timeline?.healthSteps;
+  if (steps?.length) {
+    const t = ms ?? Infinity;
+    let found = null;
+    for (const s of steps) {
+      if (Date.parse(s.at) > t) break;
+      found = s;
+    }
+    return found;
+  }
   const health = timeline?.health ?? [];
+  if (ms === null) return health.at(-1) ?? null;
+  const step = (timeline?.step ?? 0) * 1000;
   for (let i = health.length - 1; i >= 0; i--) {
     const from = Date.parse(health[i].from);
     if (ms >= from && ms < from + step) return health[i];

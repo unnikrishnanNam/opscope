@@ -136,6 +136,16 @@
   color: var(--text);
 }
 
+/* An option that can't be picked now stays in place, quieter. */
+.toggle-input:disabled + .segmented-face {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.toggle-input:disabled + .segmented-face:hover {
+  color: var(--text-muted);
+}
+
 .toggle-input:checked + .segmented-face {
   background: var(--surface);
   border-color: var(--border-strong);
