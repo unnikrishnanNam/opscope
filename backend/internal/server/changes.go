@@ -301,6 +301,10 @@ type timelineAnswer struct {
 	// Health is the health strip, with ?health=1: for each bucket, the most
 	// objects failing and degraded at once (docs/design/time-machine.md).
 	Health []changes.HealthCount `json:"health,omitempty"`
+	// HealthSteps, with ?health=1, is the same moment by moment: the
+	// health at the range's start, then each time it changed. The words for
+	// a moment are read from it, since a bucket is its stretch's worst.
+	HealthSteps []changes.HealthStep `json:"healthSteps,omitempty"`
 	// Moments, with ?health=1, are the times something in the namespace
 	// changed: changes, health transitions, the ends of gaps. The
 	// time machine's scrubber snaps to them. MomentsCut says there were
@@ -422,7 +426,7 @@ func changesTimeline(manager *clusters.Manager, live *collector.Set, cfg Config)
 			out.Buckets = append(out.Buckets, timelineBucket{From: t})
 		}
 		if r.URL.Query().Get("health") == "1" {
-			if out.Health, err = changes.HealthCounts(ctx, cfg.History, cluster.ID, cq.Namespace, start, out.To, step); err == nil {
+			if out.Health, out.HealthSteps, err = changes.HealthCounts(ctx, cfg.History, cluster.ID, cq.Namespace, start, out.To, step); err == nil {
 				out.Moments, out.MomentsCut, err = changes.Moments(ctx, cfg.History, cluster.ID, cq.Namespace, out.From, out.To)
 			}
 			if err == nil {

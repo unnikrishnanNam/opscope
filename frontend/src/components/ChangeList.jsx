@@ -4,7 +4,7 @@ import { age } from "../format.js";
 import { actorClassLabel, actorLabel, actorName, causedSummary, changeDetail, changeVerb, passiveVerb, timeEnds, withGaps } from "../pages/changesRequest.js";
 import { historyLink } from "../pages/historyRequest.js";
 import { issuesLink } from "../pages/issuesRequest.js";
-import { topologyLink } from "../pages/scrubberRequest.js";
+import { beforeAndAfter, topologyLink } from "../pages/scrubberRequest.js";
 import { allPages, detailPath } from "../sections.js";
 import ActorIcon from "./ActorIcon.jsx";
 import Button from "./Button.jsx";
@@ -228,7 +228,7 @@ function ChangeDetails({ row, clusterId, search, showNamespace, loadChange }) {
             </Button>
           )}
           {r.namespace && (
-            <Button size="sm" to={beforeAndAfter(row, clusterId, search)}>
+            <Button size="sm" to={beforeAndAfterLink(row, clusterId, search)}>
               Compare before and after
             </Button>
           )}
@@ -412,12 +412,8 @@ function ObjectLink({ r, clusterId, search, showNamespace, gone = false }) {
   );
 }
 
-// beforeAndAfter is the namespace's map compared from just before a change
-// to the moment it was seen: what it changed, on the map (the time
-// machine). One made while Opscope wasn't watching is compared from the
-// start of that gap.
-function beforeAndAfter(row, clusterId, search) {
-  const seen = Date.parse(row.seen);
-  const from = row.between ? Date.parse(row.between.from) : seen - 1;
-  return topologyLink(clusterId, { namespace: row.resource.namespace, from, at: seen }, search);
+// beforeAndAfterLink is the namespace's map compared before and after a
+// change (beforeAndAfter): what it changed, on the map (the time machine).
+function beforeAndAfterLink(row, clusterId, search) {
+  return topologyLink(clusterId, { namespace: row.resource.namespace, ...beforeAndAfter(row) }, search);
 }

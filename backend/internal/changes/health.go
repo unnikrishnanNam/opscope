@@ -17,19 +17,31 @@ type HealthCount struct {
 	Degraded int       `json:"degraded"`
 }
 
+// HealthStep is how unhealthy a namespace was from At until the next
+// step: the objects failing and degraded then, exactly.
+type HealthStep struct {
+	At       time.Time `json:"at"`
+	Failing  int       `json:"failing"`
+	Degraded int       `json:"degraded"`
+}
+
 // HealthCounts works out the health strip under a timeline
 // (docs/design/time-machine.md): for buckets of step from start until
 // until, the most objects failing and degraded at once, in namespace (""
 // for every one). It reads health transitions and deletions: the Signal
 // engine forgets a deleted object's health without a transition, so a
 // failing pod that's deleted stops counting at its deletion.
-func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string, start, until time.Time, step time.Duration) ([]HealthCount, error) {
-	var out []HealthCount
+//
+// steps says the same moment by moment, for what a bucket can't: the
+// health at start, then a step each time the counts changed. A bucket is
+// the worst of its stretch; the health at a moment is the step at or
+// before it.
+func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string, start, until time.Time, step time.Duration) (out []HealthCount, steps []HealthStep, err error) {
 	for t := start; t.Before(until); t = t.Add(step) {
 		out = append(out, HealthCount{From: t})
 	}
 	if len(out) == 0 {
-		return out, nil
+		return out, nil, nil
 	}
 
 	// Health at the start: each object's newest transition by then, for
@@ -37,7 +49,7 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 	state := map[string]string{}
 	before, err := s.Transitions(ctx, store.TransitionQuery{Cluster: cluster, Namespace: namespace, Until: start, Limit: transitionsLimit})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, t := range before { // oldest first
 		state[t.UID] = t.To
@@ -48,7 +60,7 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 		q.Namespaces = []string{namespace}
 	}
 	if err := s.ObjectsAt(ctx, q, func(v store.Version) error { existed[v.Resource.UID] = true; return nil }); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for uid := range state {
 		if !existed[uid] {
@@ -65,7 +77,7 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 	after, err := s.Transitions(ctx, store.TransitionQuery{Cluster: cluster, Namespace: namespace,
 		Since: start.Add(time.Millisecond), Until: until, Limit: transitionsLimit})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, t := range after {
 		events = append(events, event{t.At, t.UID, t.To})
@@ -75,7 +87,7 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 	for {
 		page, err := s.Changes(ctx, cq)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, c := range page.Items {
 			events = append(events, event{c.Seen, c.Resource.UID, ""})
@@ -99,6 +111,18 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 	failing, degraded := 0, 0
 	for _, st := range state {
 		failing, degraded = count(failing, degraded, st, 1)
+	}
+	steps = []HealthStep{{At: start, Failing: failing, Degraded: degraded}}
+	// stepAt notes the counts at a moment, if they changed.
+	stepAt := func(at time.Time) {
+		last := &steps[len(steps)-1]
+		switch {
+		case last.Failing == failing && last.Degraded == degraded:
+		case last.At.Equal(at):
+			last.Failing, last.Degraded = failing, degraded
+		default:
+			steps = append(steps, HealthStep{At: at, Failing: failing, Degraded: degraded})
+		}
 	}
 	// Counts are noted after every moment something happened, all of that
 	// moment's events applied, and at each bucket's start with the state it
@@ -130,12 +154,13 @@ func HealthCounts(ctx context.Context, s store.Store, cluster, namespace string,
 			}
 		}
 		note()
+		stepAt(at)
 	}
 	for i < len(out)-1 {
 		i++
 		note()
 	}
-	return out, nil
+	return out, steps, nil
 }
 
 // count adds by to the count a health state is in.
