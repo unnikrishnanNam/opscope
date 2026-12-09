@@ -139,7 +139,7 @@ export default function Scrubber({
     setTimeout(() => document.getElementById(`${handleId}-from`)?.focus(), 0);
   };
 
-  const health = at === null ? timeline.health?.at(-1) : healthAt(timeline, at);
+  const health = healthAt(timeline, at);
   const valueText = `${comparing ? "Later: " : ""}${at === null ? "Now" : momentText(at)}${healthWords(health)}`;
   const fromText = comparing ? `Earlier: ${momentText(compareFrom)}${healthWords(healthAt(timeline, compareFrom))}` : "";
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,5 +179,14 @@ func TestTimelineHealth(t *testing.T) {
 		if !hc.From.Equal(out.Buckets[i].From) || hc.Failing != wantFailing || hc.Degraded != wantDegraded {
 			t.Errorf("minute %d: %+v", i, hc)
 		}
+	}
+	// Moment by moment: healthy from the start, failing at 5, degraded at
+	// 7, healthy again at 30.
+	var steps []string
+	for _, st := range out.HealthSteps {
+		steps = append(steps, fmt.Sprintf("%s %d/%d", st.At.Sub(at(0)), st.Failing, st.Degraded))
+	}
+	if got, want := strings.Join(steps, ", "), "0s 0/0, 5m0s 1/0, 7m0s 0/1, 30m0s 0/0"; got != want {
+		t.Errorf("health steps: %s, want %s", got, want)
 	}
 }

@@ -45,7 +45,7 @@ func TestHealthCounts(t *testing.T) {
 			tr("d", "blog", "healthy", "failing", mins(5)),
 		},
 	})
-	got, err := HealthCounts(ctx, s, "c1", "shop", mins(0), mins(40), 10*time.Minute)
+	got, steps, err := HealthCounts(ctx, s, "c1", "shop", mins(0), mins(40), 10*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,23 @@ func TestHealthCounts(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("shop:\n got %+v\nwant %+v", got, want)
 	}
-	all, _ := HealthCounts(ctx, s, "c1", "", mins(0), mins(40), 10*time.Minute)
+	// Moment by moment: what a bucket can't say. At 12m one is failing and
+	// one degraded, though the bucket from 10m says 2 failing.
+	wantSteps := []HealthStep{
+		{At: mins(0), Failing: 1},
+		{At: mins(12), Failing: 1, Degraded: 1},
+		{At: mins(14), Failing: 2},
+		{At: mins(25), Failing: 1},
+		{At: mins(32)},
+	}
+	if !reflect.DeepEqual(steps, wantSteps) {
+		t.Errorf("shop's steps:\n got %+v\nwant %+v", steps, wantSteps)
+	}
+	all, _, _ := HealthCounts(ctx, s, "c1", "", mins(0), mins(40), 10*time.Minute)
 	if all[0].Failing != 2 || all[1].Failing != 3 {
 		t.Errorf("every namespace: %+v", all)
 	}
-	if none, _ := HealthCounts(ctx, s, "c1", "shop", mins(10), mins(10), time.Minute); len(none) != 0 {
+	if none, _, _ := HealthCounts(ctx, s, "c1", "shop", mins(10), mins(10), time.Minute); len(none) != 0 {
 		t.Errorf("an empty range: %+v", none)
 	}
 
@@ -76,9 +88,13 @@ func TestHealthCounts(t *testing.T) {
 			tr("f", "swap", "healthy", "failing", mins(10)),
 		},
 	})
-	swap, _ := HealthCounts(ctx, s, "c1", "swap", mins(0), mins(20), 10*time.Minute)
+	swap, swapSteps, _ := HealthCounts(ctx, s, "c1", "swap", mins(0), mins(20), 10*time.Minute)
 	if want := []HealthCount{{From: mins(0), Failing: 1}, {From: mins(10), Failing: 1}}; !reflect.DeepEqual(swap, want) {
 		t.Errorf("a swap at a bucket's start: %+v, want %+v", swap, want)
+	}
+	// The counts didn't change at the swap, so there's no step for it.
+	if want := []HealthStep{{At: mins(0), Failing: 1}}; !reflect.DeepEqual(swapSteps, want) {
+		t.Errorf("a swap's steps: %+v, want %+v", swapSteps, want)
 	}
 }
 

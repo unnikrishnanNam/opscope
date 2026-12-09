@@ -89,6 +89,24 @@ describe("words", () => {
     expect(healthAt(timeline, t(9)).failing).toBe(1);
     expect(healthAt(timeline, t(30))).toBeNull();
   });
+  it("say the health at a moment from the steps, not the bucket's worst", () => {
+    // One fails at 14:05 and recovers at 14:07: the bucket from 14:00 says
+    // 1 failing, but at 14:03 and 14:08 nothing was.
+    const timeline = {
+      step: 600,
+      health: [{ from: "2026-12-07T14:00:00Z", failing: 1, degraded: 0 }],
+      healthSteps: [
+        { at: "2026-12-07T14:00:00Z", failing: 0, degraded: 0 },
+        { at: "2026-12-07T14:05:00Z", failing: 1, degraded: 0 },
+        { at: "2026-12-07T14:07:00Z", failing: 0, degraded: 1 },
+      ],
+    };
+    expect(healthAt(timeline, t(3)).failing).toBe(0);
+    expect(healthAt(timeline, t(5)).failing).toBe(1);
+    expect(healthAt(timeline, t(8))).toMatchObject({ failing: 0, degraded: 1 });
+    expect(healthAt(timeline, null)).toMatchObject({ failing: 0, degraded: 1 });
+    expect(healthAt(timeline, t(-5))).toBeNull();
+  });
 });
 
 describe("links into the time machine", () => {

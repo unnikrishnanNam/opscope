@@ -133,10 +133,23 @@ export function nextMoment(at, moments) {
   return null;
 }
 
-// healthAt is the health strip's bucket a moment falls in.
+// healthAt is the health at a moment (null: now): the timeline's health
+// step at or before it, exactly. A server without steps gives buckets,
+// each its stretch's worst, so then it's the bucket the moment falls in.
 export function healthAt(timeline, ms) {
-  const step = (timeline?.step ?? 0) * 1000;
+  const steps = timeline?.healthSteps;
+  if (steps?.length) {
+    const t = ms ?? Infinity;
+    let found = null;
+    for (const s of steps) {
+      if (Date.parse(s.at) > t) break;
+      found = s;
+    }
+    return found;
+  }
   const health = timeline?.health ?? [];
+  if (ms === null) return health.at(-1) ?? null;
+  const step = (timeline?.step ?? 0) * 1000;
   for (let i = health.length - 1; i >= 0; i--) {
     const from = Date.parse(health[i].from);
     if (ms >= from && ms < from + step) return health[i];
