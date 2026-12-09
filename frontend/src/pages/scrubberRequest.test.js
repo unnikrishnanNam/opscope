@@ -10,6 +10,8 @@ import {
   nextMoment,
   parseAt,
   previousMoment,
+  rangeCovers,
+  rangeFor,
   scrubRange,
   snap,
   timelinePathFor,
@@ -144,5 +146,28 @@ describe("bookmarks and the export", () => {
       "/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z&to=2026-12-07T14%3A02%3A00.000Z",
     );
     expect(exportHref("lab", "shop", t(0), null)).toBe("/api/clusters/lab/export?namespace=shop&from=2026-12-07T14%3A00%3A00.000Z");
+  });
+});
+
+describe("the range a moment needs", () => {
+  const now = Date.UTC(2026, 11, 9, 17, 0);
+  const hoursAgo = (h) => now - h * 3600_000;
+  it("keeps the range asked for when it reaches back to the moment", () => {
+    expect(rangeFor("1h", [hoursAgo(0.5)], now)).toBe("1h");
+    expect(rangeFor("24h", [null], now)).toBe("24h");
+    expect(rangeCovers("1h", null, now)).toBe(true);
+  });
+  it("widens to the shortest that does, for a moment or the earlier of two", () => {
+    expect(rangeFor("1h", [hoursAgo(26)], now)).toBe("7d");
+    expect(rangeFor("1h", [hoursAgo(3)], now)).toBe("6h");
+    expect(rangeFor("6h", [null, hoursAgo(20)], now)).toBe("24h");
+    expect(rangeFor("24h", [hoursAgo(24 * 9)], now)).toBe("all");
+    expect(rangeCovers("7d", hoursAgo(26), now)).toBe(true);
+    expect(rangeCovers("24h", hoursAgo(26), now)).toBe(false);
+  });
+  it("lets the bar's start age a little before it widens", () => {
+    // Home put the handle at the 1h bar's start two minutes ago.
+    expect(rangeFor("1h", [hoursAgo(1) - 2 * 60_000], now)).toBe("1h");
+    expect(rangeFor("1h", [hoursAgo(1) - 10 * 60_000], now)).toBe("6h");
   });
 });

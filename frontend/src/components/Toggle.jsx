@@ -66,6 +66,7 @@ export function SegmentedControl({ label, value, onChange, options, iconOnly = f
               name={name}
               value={option.value}
               checked={value === option.value}
+              disabled={option.disabled}
               onChange={() => onChange(option.value)}
             />
             <span className="segmented-face">

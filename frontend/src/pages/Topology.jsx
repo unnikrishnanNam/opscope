@@ -15,7 +15,7 @@ import { ChangesIcon, CloseIcon, FlagIcon, NamespaceIcon, SearchIcon, TopologyIc
 import { countOf, kindIcon, kindName } from "../graph/kinds.js";
 import { typedNamespace } from "../namespaces.js";
 import { detailPath } from "../sections.js";
-import { atParam, bookmarksFor, momentText, pairText, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
+import { atParam, bookmarksFor, momentText, pairText, rangeFor, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
 import TimeTools from "./TimeTools.jsx";
 import { GRAPH_KINDS, topologyRequest } from "./topologyRequest.js";
 import "./Topology.css";
@@ -54,8 +54,17 @@ export default function Topology({ page }) {
     path,
     past ? { keepKey: request.key } : { refreshMs: REFRESH_MS, live: [...GRAPH_KINDS, "issues"], keepKey: request.key },
   );
-  // The scrubber's timeline: changes, health and moments in the namespace.
-  const range = scrubRange(params);
+  // The scrubber's timeline: changes, health and moments in the namespace,
+  // over the range asked for, or a longer one when the moment shown is
+  // older (a bookmark, a link): the URL then says the range shown.
+  const askedRange = scrubRange(params);
+  const range = rangeFor(askedRange, [at, request.compare?.from ?? null]);
+  useEffect(() => {
+    if (range === askedRange) return;
+    const next = new URLSearchParams(params);
+    next.set("range", range);
+    setParams(next, { replace: true });
+  }, [range, askedRange, params, setParams]);
   const timeline = useApi(base && request.mode !== "pick" && request.namespace ? timelinePathFor(cluster.id, request.namespace, range) : null, {
     refreshMs: REFRESH_MS,
     live: "changes",

@@ -21,6 +21,30 @@ export function scrubRange(params) {
   return SCRUB_RANGES.some((x) => x.value === r) ? r : "24h";
 }
 
+const RANGE_MS = { "1h": 3600_000, "6h": 6 * 3600_000, "24h": 24 * 3600_000, "7d": 7 * 24 * 3600_000 };
+
+// rangeCovers says whether a range reaches back to a moment (null: now,
+// which every range does). A moment the handle was put at the bar's start
+// (Home, or dragged there) is a little older a minute later: it still
+// counts, within 5% of the range or a minute, rather than the range
+// growing under the handle.
+export function rangeCovers(range, ms, now = Date.now()) {
+  if (range === "all" || ms === null) return true;
+  const span = RANGE_MS[range];
+  return ms >= now - span - Math.max(60_000, span / 20);
+}
+
+// rangeFor is the range the scrubber shows moments in (null: now): the one
+// asked for if it reaches back to all of them, else the shortest that
+// does, so a moment never sits at the bar's start as if it were its
+// oldest.
+export function rangeFor(range, moments, now = Date.now()) {
+  const shown = moments.filter((m) => m !== null && m !== undefined);
+  const earliest = shown.length ? Math.min(...shown) : null;
+  if (rangeCovers(range, earliest, now)) return range;
+  return SCRUB_RANGES.find((r) => rangeCovers(r.value, earliest, now)).value;
+}
+
 // parseAt reads ?at=: a moment, or null for now (and for anything that
 // isn't a moment).
 export function parseAt(value) {

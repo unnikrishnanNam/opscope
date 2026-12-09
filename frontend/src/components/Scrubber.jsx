@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
-import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, snap } from "../pages/scrubberRequest.js";
+import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
 import { FlagIcon } from "./icons.jsx";
 import { SegmentedControl } from "./Toggle.jsx";
@@ -140,6 +140,8 @@ export default function Scrubber({
   };
 
   const health = healthAt(timeline, at);
+  // The oldest moment shown, which the range must reach back to.
+  const earliest = [at, compareFrom].some((m) => m !== null) ? Math.min(...[at, compareFrom].filter((m) => m !== null)) : null;
   const valueText = `${comparing ? "Later: " : ""}${at === null ? "Now" : momentText(at)}${healthWords(health)}`;
   const fromText = comparing ? `Earlier: ${momentText(compareFrom)}${healthWords(healthAt(timeline, compareFrom))}` : "";
 
@@ -152,16 +154,25 @@ export default function Scrubber({
           size="sm"
           value={range}
           onChange={onRange}
-          options={SCRUB_RANGES.map((r) => ({
-            value: r.value,
-            // Short on screen; in words for a screen reader.
-            label: (
-              <>
-                <span aria-hidden="true">{r.label}</span>
-                <span className="visually-hidden">{r.about}</span>
-              </>
-            ),
-          }))}
+          options={SCRUB_RANGES.map((r) => {
+            // A range that doesn't reach back to the moment shown can't
+            // show it: it's offered once the moment is back to now.
+            const short = !rangeCovers(r.value, earliest);
+            return {
+              value: r.value,
+              disabled: short,
+              // Short on screen; in words for a screen reader.
+              label: (
+                <>
+                  <span aria-hidden="true">{r.label}</span>
+                  <span className="visually-hidden">
+                    {r.about}
+                    {short && ", too short for the moment shown"}
+                  </span>
+                </>
+              ),
+            };
+          })}
         />
         <span className="scrubber-when" aria-hidden="true">
           {comparing ? pairText(compareFrom, at) : at === null ? "Now" : momentText(at)}
