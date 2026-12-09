@@ -77,15 +77,31 @@ export function withCompare(params, ms) {
 
 // topologyLink is a link to the Topology page: a namespace's map, or an
 // object's, at a moment (at), or comparing two (from, at). search is the
-// page's own query, whose namespace and range it keeps.
-export function topologyLink(clusterId, { namespace, object, from, at } = {}, search = "") {
+// page's own query, whose namespace it keeps. The range is the shortest
+// that reaches back to the moments, so they aren't a sliver at the bar's
+// end.
+export function topologyLink(clusterId, { namespace, object, from, at, now = Date.now() } = {}, search = "") {
   const q = new URLSearchParams(search);
   for (const k of ["object", "q", "depth", "from", "at", "change", "tab", "compare"]) q.delete(k);
   if (namespace) q.set("ns", namespace);
   if (object) q.set("object", object);
   if (from !== undefined && from !== null) q.set("from", atParam(from));
   if (at !== undefined && at !== null) q.set("at", atParam(at));
+  const moments = [from, at].filter((m) => m !== undefined && m !== null);
+  if (moments.length) q.set("range", rangeFor("1h", moments, now));
   return `/c/${encodeURIComponent(clusterId)}/topology?${q}`;
+}
+
+// beforeAndAfter is what "Compare before and after" compares for a row of
+// the Changes page: from just before the change (or the start of the gap
+// it was made in) to once what it caused is in: its children, such as a
+// rollout's ReplicaSets and pods. So the map, and the export, show what it
+// did, and nothing else changed in between but by chance.
+export function beforeAndAfter(row) {
+  const seen = Date.parse(row.seen);
+  const from = row.between ? Date.parse(row.between.from) : seen - 1;
+  const ends = [seen, ...(row.children ?? []).map((c) => Date.parse(c.seen))];
+  return { from, at: Math.max(...ends.filter(Number.isFinite)) };
 }
 
 // exportHref is the post-mortem file for a window of a namespace (to null:

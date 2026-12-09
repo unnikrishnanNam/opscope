@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   atParam,
+  beforeAndAfter,
   bookmarksFor,
   exportHref,
   healthAt,
@@ -112,14 +113,26 @@ describe("words", () => {
 });
 
 describe("links into the time machine", () => {
-  it("open a namespace comparing before and after a change", () => {
-    const link = topologyLink("lab", { namespace: "shop", from: t(2) - 1, at: t(2) }, "?ns=other&range=6h&tab=history");
-    expect(link).toBe("/c/lab/topology?ns=shop&range=6h&from=2026-12-07T14%3A01%3A59.999Z&at=2026-12-07T14%3A02%3A00.000Z");
+  it("open a namespace comparing before and after a change, in the shortest range that holds it", () => {
+    const link = topologyLink("lab", { namespace: "shop", from: t(2) - 1, at: t(2), now: t(30) }, "?ns=other&range=24h&tab=history");
+    expect(link).toBe("/c/lab/topology?ns=shop&range=1h&from=2026-12-07T14%3A01%3A59.999Z&at=2026-12-07T14%3A02%3A00.000Z");
+    expect(new URLSearchParams(topologyLink("lab", { namespace: "shop", from: t(2), now: t(2) + 30 * 3600_000 }).split("?")[1]).get("range")).toBe("7d");
   });
   it("open an object's map at a moment", () => {
-    expect(topologyLink("lab", { object: "deployments/shop/web", at: t(2) })).toBe(
-      "/c/lab/topology?object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z",
+    expect(topologyLink("lab", { object: "deployments/shop/web", at: t(2), now: t(30) })).toBe(
+      "/c/lab/topology?object=deployments%2Fshop%2Fweb&at=2026-12-07T14%3A02%3A00.000Z&range=1h",
     );
+  });
+  it("compare a change before and after what it caused", () => {
+    const iso = (m) => new Date(t(m)).toISOString();
+    // A rollout: its pods came over the next minute. Its object failing
+    // later isn't part of it: other changes may come in between.
+    const row = { seen: iso(2), children: [{ seen: iso(2) }, { seen: iso(3) }], after: { to: "failing", at: iso(5) } };
+    expect(beforeAndAfter(row)).toEqual({ from: t(2) - 1, at: t(3) });
+    // A change on its own is compared just before and after it.
+    expect(beforeAndAfter({ seen: iso(2) })).toEqual({ from: t(2) - 1, at: t(2) });
+    // One made while Opscope wasn't watching, from the gap's start.
+    expect(beforeAndAfter({ seen: iso(9), between: { from: iso(4) } })).toEqual({ from: t(4), at: t(9) });
   });
   it("turn comparing on and off", () => {
     const p = new URLSearchParams("ns=shop&at=2026-12-07T14:02:00.000Z");

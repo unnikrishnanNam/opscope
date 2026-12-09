@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
 import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
@@ -46,6 +46,17 @@ export default function Scrubber({
 }) {
   const trackRef = useRef(null);
   const dragging = useRef(null); // "at" or "from" while a handle is dragged
+  // The track's width, to keep two handles apart on screen.
+  const [trackWidth, setTrackWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = trackRef.current;
+    if (!el) return undefined;
+    const measure = () => setTrackWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const to = Date.parse(timeline.to);
   const step = timeline.step * 1000;
   // The bar spans the buckets, which start on a round time; the moments
@@ -86,15 +97,24 @@ export default function Scrubber({
     if (t >= to - span / 200) return null; // the right end is now
     return snap(Math.max(t, from), moments, from);
   };
+  // centreOf is where a handle is on screen.
+  const centreOf = (id) => {
+    const box = document.getElementById(id)?.getBoundingClientRect();
+    return box ? box.left + box.width / 2 : Infinity;
+  };
   const onPointerDown = (e) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const t = timeAt(e.clientX);
-    // Comparing, the nearer handle moves.
-    const which = comparing && Math.abs((t ?? to) - compareFrom) < Math.abs((t ?? to) - later) ? "from" : "at";
+    // Comparing, the handle nearer the pointer on screen moves: two close
+    // in time are drawn apart, so it's where they're drawn that counts.
+    const atX = centreOf(handleId);
+    const fromX = comparing ? centreOf(`${handleId}-from`) : Infinity;
+    const which = Math.abs(e.clientX - fromX) < Math.abs(e.clientX - atX) ? "from" : "at";
     dragging.current = which;
     document.getElementById(which === "from" ? `${handleId}-from` : handleId)?.focus({ preventScroll: true });
-    (which === "from" ? goFrom : goAt)(t);
+    // Pressing on a handle picks it up without moving it.
+    if (Math.abs(e.clientX - (which === "from" ? fromX : atX)) > 8) (which === "from" ? goFrom : goAt)(t);
   };
   const onPointerMove = (e) => {
     if (!dragging.current) return;
@@ -139,6 +159,16 @@ export default function Scrubber({
     setTimeout(() => document.getElementById(`${handleId}-from`)?.focus(), 0);
   };
 
+  // Two compared moments closer than a knob's width apart on screen (a
+  // change before and after) are drawn apart, the earlier to the left, so
+  // both can be seen and picked up. At the bar's end, only the earlier
+  // moves.
+  const KNOB = 18;
+  const apart = comparing && trackWidth ? ((pos(later) - pos(compareFrom)) / 100) * (trackWidth - 14) : Infinity;
+  const nudge = apart < KNOB ? KNOB - apart : 0;
+  const atEnd = pos(later) > 99;
+  const fromOffset = atEnd ? -nudge : -nudge / 2;
+  const atOffset = atEnd ? 0 : nudge / 2;
   const health = healthAt(timeline, at);
   // The oldest moment shown, which the range must reach back to.
   const earliest = [at, compareFrom].some((m) => m !== null) ? Math.min(...[at, compareFrom].filter((m) => m !== null)) : null;
@@ -263,7 +293,7 @@ export default function Scrubber({
           <div
             id={`${handleId}-from`}
             className="scrubber-handle scrubber-handle-from"
-            style={{ left: inside(pos(compareFrom), 0) }}
+            style={{ left: inside(pos(compareFrom), fromOffset) }}
             role="slider"
             tabIndex={0}
             aria-label={subject ? `Earlier moment the map of ${subject} is compared from` : "Earlier moment compared from"}
@@ -278,7 +308,7 @@ export default function Scrubber({
         <div
           id={handleId}
           className={`scrubber-handle${at === null && !comparing ? " scrubber-handle-now" : ""}`}
-          style={{ left: inside(pos(at ?? to), 0) }}
+          style={{ left: inside(pos(at ?? to), comparing ? atOffset : 0) }}
           role="slider"
           tabIndex={0}
           aria-label={
