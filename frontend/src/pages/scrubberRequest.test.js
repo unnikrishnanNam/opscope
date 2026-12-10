@@ -3,6 +3,7 @@ import {
   atParam,
   beforeAndAfter,
   bookmarksFor,
+  deletedNamespaces,
   exportHref,
   healthAt,
   momentText,
@@ -15,6 +16,7 @@ import {
   rangeFor,
   scrubRange,
   snap,
+  stepsOf,
   timelinePathFor,
   topologyLink,
   withAt,
@@ -184,3 +186,52 @@ describe("the range a moment needs", () => {
     expect(rangeFor("1h", [hoursAgo(1) - 10 * 60_000], now)).toBe("6h");
   });
 });
+
+describe("steps", () => {
+  it("make each burst one step, at its end", () => {
+    const s = (sec, ms = 0) => t(0) + sec * 1000 + ms;
+    // An apply: a dozen objects within 40 ms. Then a change 3 s later, and
+    // a rollout whose pods came over 1.4 s: the part past a second from its
+    // start is a step of its own.
+    const moments = [s(0), s(0, 10), s(0, 25), s(0, 40), s(3), s(10), s(10, 600), s(11, 400)];
+    expect(stepsOf(moments)).toEqual([s(0, 40), s(3), s(10, 600), s(11, 400)]);
+    expect(stepsOf([])).toEqual([]);
+  });
+  it("keep a namespace that changes all the time to a second a step", () => {
+    const every300ms = Array.from({ length: 10 }, (_, i) => t(0) + i * 300);
+    expect(stepsOf(every300ms)).toEqual([t(0) + 900, t(0) + 2100, t(0) + 2700]);
+  });
+});
+
+describe("deleted namespaces", () => {
+  const iso = (m) => new Date(t(m)).toISOString();
+  const row = (name, op, m, summary = op) => ({ resource: { name }, op, seen: iso(m), summary });
+  it("are the ones history saw go, whole until their deletion started", () => {
+    const rows = [
+      row("gone", "deleted", 9),
+      row("gone", "updated", 8, "deletion started"),
+      row("gone", "created", 1),
+      row("shop", "updated", 7, "labels changed"),
+      row("old", "deleted", 5),
+      row("old", "created", 2),
+    ];
+    expect(deletedNamespaces(rows, new Set(["shop"]))).toEqual([
+      { name: "gone", deleted: t(9), whole: t(8) - 1 },
+      { name: "old", deleted: t(5), whole: t(5) - 1 },
+    ]);
+  });
+  it("leave out one that's back, and count a second deletion", () => {
+    const rows = [
+      row("again", "deleted", 20),
+      row("again", "updated", 19, "deletion started"),
+      row("again", "created", 15),
+      row("again", "deleted", 9),
+      row("again", "updated", 8, "deletion started"),
+      row("back", "created", 12),
+      row("back", "deleted", 6),
+    ];
+    expect(deletedNamespaces(rows, new Set(["back"]))).toEqual([{ name: "again", deleted: t(20), whole: t(19) - 1 }]);
+    expect(deletedNamespaces(rows, new Set())).toEqual([{ name: "again", deleted: t(20), whole: t(19) - 1 }]);
+  });
+});
+

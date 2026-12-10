@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
-import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap } from "../pages/scrubberRequest.js";
+import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap, stepsOf } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
 import { FlagIcon } from "./icons.jsx";
 import { SegmentedControl } from "./Toggle.jsx";
@@ -14,7 +14,10 @@ import "./Scrubber.css";
 //
 //   timeline   GET /changes/timeline?health=1's answer
 //   at         the moment shown, in milliseconds; null is now
-//   onChange   called with a moment, or null for now
+//   onChange   called with a moment, or null for now, and how it got there:
+//              "scrub" (dragged, or stepped with the keys) or "jump" (Back
+//              to now, a bookmark's flag), so the page can keep a history
+//              entry for a jump and not for every step
 //   range      one of SCRUB_RANGES' values, and onRange to pick another
 //   subject    what the map is of, for the slider's name: "shop"
 //   handleId   the handle's id, so a command can focus it
@@ -22,11 +25,13 @@ import "./Scrubber.css";
 //              [{ id, name, ms }] (bookmarksFor)
 //   footer     what goes under the bar: the page's bookmark and export tools
 //   compareFrom  comparing: the earlier moment (null: not comparing), and
-//              onCompare to move it or stop (null); without onCompare there's
+//              onCompare to move it or stop (null), with how as onChange's;
+//              without onCompare there's
 //              no Compare button (only a namespace's map can compare)
 //
 // The handle snaps to moments when something changed (a change, a health
-// transition, a gap's edge): between two of them the map is the same.
+// transition, a gap's edge): between two of them the map is the same. A
+// burst of them, one command's or one rollout's, is one step, at its end.
 // The arrow keys step from one to the next; with Shift, a bucket at a time.
 
 const BLIND = new Set(["opscope_stopped", "stopped", "unreachable"]);
@@ -66,7 +71,9 @@ export default function Scrubber({
   const barTo = Math.max(to, timeline.buckets.length ? Date.parse(timeline.buckets.at(-1).from) + step : to);
   const span = Math.max(barTo - barFrom, 1);
   const from = Math.max(Date.parse(timeline.from), timeline.completeSince ? Date.parse(timeline.completeSince) : 0);
-  const moments = momentsOf(timeline).filter((m) => m >= from);
+  // What the handle steps and snaps to: each burst of changes once it's
+  // all in (stepsOf), not each millisecond of it.
+  const moments = stepsOf(momentsOf(timeline).filter((m) => m >= from));
   const pos = (ms) => Math.min(100, Math.max(0, ((ms - barFrom) / span) * 100));
   const comparing = compareFrom !== null;
 
@@ -81,15 +88,15 @@ export default function Scrubber({
   // The later handle ("at") can go anywhere after the earlier one, now
   // included; the earlier one ("from") anywhere before the later one.
   const later = at ?? to;
-  const goAt = (ms) => {
+  const goAt = (ms, how = "scrub") => {
     if (ms === undefined) return;
     const next = ms === null || ms >= to ? null : ms;
     if (comparing && (next ?? to) <= compareFrom) return;
-    onChange(next);
+    onChange(next, how);
   };
   const goFrom = (ms) => {
     if (ms === undefined || ms === null || ms >= later) return;
-    onCompare(Math.max(ms, from));
+    onCompare(Math.max(ms, from), "scrub");
   };
   const timeAt = (clientX) => {
     const box = trackRef.current.getBoundingClientRect();
@@ -155,7 +162,7 @@ export default function Scrubber({
   };
   const startComparing = () => {
     const earlier = previousMoment(at, moments, from) ?? Math.max(from, later - step);
-    if (earlier < later) onCompare(earlier);
+    if (earlier < later) onCompare(earlier, "jump");
     setTimeout(() => document.getElementById(`${handleId}-from`)?.focus(), 0);
   };
 
@@ -209,7 +216,7 @@ export default function Scrubber({
         </span>
         {onCompare &&
           (comparing ? (
-            <Button size="sm" onClick={() => onCompare(null)}>
+            <Button size="sm" onClick={() => onCompare(null, "jump")}>
               Stop comparing
             </Button>
           ) : (
@@ -218,7 +225,7 @@ export default function Scrubber({
             </Button>
           ))}
         {at !== null && !comparing && (
-          <Button size="sm" onClick={() => onChange(null)}>
+          <Button size="sm" onClick={() => onChange(null, "jump")}>
             Back to now
           </Button>
         )}
@@ -234,7 +241,7 @@ export default function Scrubber({
                   type="button"
                   className={`scrubber-flag${b.ms === at ? " scrubber-flag-here" : ""}`}
                   title={`${b.name}: ${momentText(b.ms)}`}
-                  onClick={() => goAt(b.ms)}
+                  onClick={() => goAt(b.ms, "jump")}
                 >
                   <FlagIcon size={12} />
                   <span className="visually-hidden">

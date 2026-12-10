@@ -54,7 +54,7 @@ or "turned off" from an error:
 ```json
 {
   "status": "ok",
-  "version": "v1.8.0",
+  "version": "v1.8.1",
   "store": {
     "backend": "embedded",
     "state": "ok",
@@ -884,7 +884,7 @@ out, now.
 ```json
 {
   "schema": "opscope.postmortem/v1",
-  "opscope": "v1.8.0",
+  "opscope": "v1.8.1",
   "cluster": "lab",
   "clusterName": "lab",
   "namespace": "shop",

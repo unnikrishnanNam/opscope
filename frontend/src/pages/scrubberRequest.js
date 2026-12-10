@@ -112,6 +112,41 @@ export function exportHref(clusterId, namespace, from, to) {
   return `/api/clusters/${encodeURIComponent(clusterId)}/export?${q}`;
 }
 
+// deletedNamespacesPath asks history for every change to a Namespace, to
+// find the ones deleted (deletedNamespaces).
+export function deletedNamespacesPath(clusterId) {
+  return `/clusters/${encodeURIComponent(clusterId)}/changes?kind=namespaces&limit=500`;
+}
+
+// deletedNamespaces is the namespaces history saw deleted that the cluster
+// doesn't have now (live, a Set of names), newest first, each with when it
+// was deleted and the last moment it was whole: just before its deletion
+// started (a namespace's objects go first, then the namespace), or just
+// before it went, when history didn't see it start. rows are the Changes
+// API's, newest first; a namespace made again and deleted again counts its
+// latest deletion.
+export function deletedNamespaces(rows, live) {
+  const found = new Map();
+  const done = new Set();
+  for (const r of rows ?? []) {
+    const name = r.resource?.name;
+    if (!name || live.has(name) || done.has(name)) continue;
+    const seen = Date.parse(r.seen);
+    const d = found.get(name);
+    if (!d) {
+      // Its newest change: deleted, or it's still there (or history can't say).
+      if (r.op === "deleted") found.set(name, { name, deleted: seen, whole: seen - 1 });
+      else done.add(name);
+    } else if (r.op === "created") {
+      done.add(name);
+    } else if (r.op === "updated" && r.summary?.includes("deletion started")) {
+      d.whole = seen - 1;
+      done.add(name);
+    }
+  }
+  return [...found.values()].sort((a, b) => b.deleted - a.deleted);
+}
+
 // bookmarksFor is the bookmarks a namespace's map shows: its own and the
 // whole cluster's (namespace ""), oldest moment first, each with its
 // moment in milliseconds.
@@ -135,6 +170,26 @@ export function timelinePathFor(clusterId, namespace, range) {
 // momentsOf is a timeline's moments as sorted milliseconds.
 export function momentsOf(timeline) {
   return (timeline?.moments ?? []).map((m) => Date.parse(m)).sort((a, b) => a - b);
+}
+
+// BURST is how close moments are to be one step: what one command or one
+// controller does (an apply's dozen objects, a rollout's ReplicaSet and
+// pods) lands within it, a millisecond or so apart.
+export const BURST = 1000;
+
+// stepsOf is the moments the scrubber steps and snaps to: each burst's last
+// moment, once all of it is in, rather than every half-applied millisecond
+// of it. A burst is the moments within BURST of its first, so a namespace
+// that changes all the time still steps a second at most.
+export function stepsOf(moments) {
+  const steps = [];
+  let start = null;
+  for (const m of moments) {
+    if (start === null || m - start > BURST) start = m;
+    else steps.pop();
+    steps.push(m);
+  }
+  return steps;
 }
 
 // snap is the moment a time shows: the latest moment at or before it, since
