@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ACTOR_CLASSES } from "../pages/changesRequest.js";
-import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap } from "../pages/scrubberRequest.js";
+import { SCRUB_RANGES, healthAt, momentText, momentsOf, nextMoment, pairText, previousMoment, rangeCovers, snap, stepsOf } from "../pages/scrubberRequest.js";
 import Button from "./Button.jsx";
 import { FlagIcon } from "./icons.jsx";
 import { SegmentedControl } from "./Toggle.jsx";
@@ -26,7 +26,8 @@ import "./Scrubber.css";
 //              no Compare button (only a namespace's map can compare)
 //
 // The handle snaps to moments when something changed (a change, a health
-// transition, a gap's edge): between two of them the map is the same.
+// transition, a gap's edge): between two of them the map is the same. A
+// burst of them, one command's or one rollout's, is one step, at its end.
 // The arrow keys step from one to the next; with Shift, a bucket at a time.
 
 const BLIND = new Set(["opscope_stopped", "stopped", "unreachable"]);
@@ -66,7 +67,9 @@ export default function Scrubber({
   const barTo = Math.max(to, timeline.buckets.length ? Date.parse(timeline.buckets.at(-1).from) + step : to);
   const span = Math.max(barTo - barFrom, 1);
   const from = Math.max(Date.parse(timeline.from), timeline.completeSince ? Date.parse(timeline.completeSince) : 0);
-  const moments = momentsOf(timeline).filter((m) => m >= from);
+  // What the handle steps and snaps to: each burst of changes once it's
+  // all in (stepsOf), not each millisecond of it.
+  const moments = stepsOf(momentsOf(timeline).filter((m) => m >= from));
   const pos = (ms) => Math.min(100, Math.max(0, ((ms - barFrom) / span) * 100));
   const comparing = compareFrom !== null;
 

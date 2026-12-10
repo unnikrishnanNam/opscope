@@ -137,6 +137,26 @@ export function momentsOf(timeline) {
   return (timeline?.moments ?? []).map((m) => Date.parse(m)).sort((a, b) => a - b);
 }
 
+// BURST is how close moments are to be one step: what one command or one
+// controller does (an apply's dozen objects, a rollout's ReplicaSet and
+// pods) lands within it, a millisecond or so apart.
+export const BURST = 1000;
+
+// stepsOf is the moments the scrubber steps and snaps to: each burst's last
+// moment, once all of it is in, rather than every half-applied millisecond
+// of it. A burst is the moments within BURST of its first, so a namespace
+// that changes all the time still steps a second at most.
+export function stepsOf(moments) {
+  const steps = [];
+  let start = null;
+  for (const m of moments) {
+    if (start === null || m - start > BURST) start = m;
+    else steps.pop();
+    steps.push(m);
+  }
+  return steps;
+}
+
 // snap is the moment a time shows: the latest moment at or before it, since
 // nothing changed between that moment and the time; from (the range's
 // start) when there's none.

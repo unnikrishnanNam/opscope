@@ -15,6 +15,7 @@ import {
   rangeFor,
   scrubRange,
   snap,
+  stepsOf,
   timelinePathFor,
   topologyLink,
   withAt,
@@ -182,5 +183,21 @@ describe("the range a moment needs", () => {
     // Home put the handle at the 1h bar's start two minutes ago.
     expect(rangeFor("1h", [hoursAgo(1) - 2 * 60_000], now)).toBe("1h");
     expect(rangeFor("1h", [hoursAgo(1) - 10 * 60_000], now)).toBe("6h");
+  });
+});
+
+describe("steps", () => {
+  it("make each burst one step, at its end", () => {
+    const s = (sec, ms = 0) => t(0) + sec * 1000 + ms;
+    // An apply: a dozen objects within 40 ms. Then a change 3 s later, and
+    // a rollout whose pods came over 1.4 s: the part past a second from its
+    // start is a step of its own.
+    const moments = [s(0), s(0, 10), s(0, 25), s(0, 40), s(3), s(10), s(10, 600), s(11, 400)];
+    expect(stepsOf(moments)).toEqual([s(0, 40), s(3), s(10, 600), s(11, 400)]);
+    expect(stepsOf([])).toEqual([]);
+  });
+  it("keep a namespace that changes all the time to a second a step", () => {
+    const every300ms = Array.from({ length: 10 }, (_, i) => t(0) + i * 300);
+    expect(stepsOf(every300ms)).toEqual([t(0) + 900, t(0) + 2100, t(0) + 2700]);
   });
 });
