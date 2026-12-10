@@ -151,6 +151,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Two next steps side by side, wrapping on a narrow screen. */
+.topology-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* Namespaces history saw deleted, under the ones there now. */
+.topology-pick-deleted {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.topology-pick-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-title);
+}
+
 /* A search to type, kept on one line. */
 .topology-example {
   white-space: nowrap;

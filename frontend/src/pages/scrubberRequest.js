@@ -112,6 +112,41 @@ export function exportHref(clusterId, namespace, from, to) {
   return `/api/clusters/${encodeURIComponent(clusterId)}/export?${q}`;
 }
 
+// deletedNamespacesPath asks history for every change to a Namespace, to
+// find the ones deleted (deletedNamespaces).
+export function deletedNamespacesPath(clusterId) {
+  return `/clusters/${encodeURIComponent(clusterId)}/changes?kind=namespaces&limit=500`;
+}
+
+// deletedNamespaces is the namespaces history saw deleted that the cluster
+// doesn't have now (live, a Set of names), newest first, each with when it
+// was deleted and the last moment it was whole: just before its deletion
+// started (a namespace's objects go first, then the namespace), or just
+// before it went, when history didn't see it start. rows are the Changes
+// API's, newest first; a namespace made again and deleted again counts its
+// latest deletion.
+export function deletedNamespaces(rows, live) {
+  const found = new Map();
+  const done = new Set();
+  for (const r of rows ?? []) {
+    const name = r.resource?.name;
+    if (!name || live.has(name) || done.has(name)) continue;
+    const seen = Date.parse(r.seen);
+    const d = found.get(name);
+    if (!d) {
+      // Its newest change: deleted, or it's still there (or history can't say).
+      if (r.op === "deleted") found.set(name, { name, deleted: seen, whole: seen - 1 });
+      else done.add(name);
+    } else if (r.op === "created") {
+      done.add(name);
+    } else if (r.op === "updated" && r.summary?.includes("deletion started")) {
+      d.whole = seen - 1;
+      done.add(name);
+    }
+  }
+  return [...found.values()].sort((a, b) => b.deleted - a.deleted);
+}
+
 // bookmarksFor is the bookmarks a namespace's map shows: its own and the
 // whole cluster's (namespace ""), oldest moment first, each with its
 // moment in milliseconds.

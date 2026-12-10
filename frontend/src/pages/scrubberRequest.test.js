@@ -3,6 +3,7 @@ import {
   atParam,
   beforeAndAfter,
   bookmarksFor,
+  deletedNamespaces,
   exportHref,
   healthAt,
   momentText,
@@ -201,3 +202,36 @@ describe("steps", () => {
     expect(stepsOf(every300ms)).toEqual([t(0) + 900, t(0) + 2100, t(0) + 2700]);
   });
 });
+
+describe("deleted namespaces", () => {
+  const iso = (m) => new Date(t(m)).toISOString();
+  const row = (name, op, m, summary = op) => ({ resource: { name }, op, seen: iso(m), summary });
+  it("are the ones history saw go, whole until their deletion started", () => {
+    const rows = [
+      row("gone", "deleted", 9),
+      row("gone", "updated", 8, "deletion started"),
+      row("gone", "created", 1),
+      row("shop", "updated", 7, "labels changed"),
+      row("old", "deleted", 5),
+      row("old", "created", 2),
+    ];
+    expect(deletedNamespaces(rows, new Set(["shop"]))).toEqual([
+      { name: "gone", deleted: t(9), whole: t(8) - 1 },
+      { name: "old", deleted: t(5), whole: t(5) - 1 },
+    ]);
+  });
+  it("leave out one that's back, and count a second deletion", () => {
+    const rows = [
+      row("again", "deleted", 20),
+      row("again", "updated", 19, "deletion started"),
+      row("again", "created", 15),
+      row("again", "deleted", 9),
+      row("again", "updated", 8, "deletion started"),
+      row("back", "created", 12),
+      row("back", "deleted", 6),
+    ];
+    expect(deletedNamespaces(rows, new Set(["back"]))).toEqual([{ name: "again", deleted: t(20), whole: t(19) - 1 }]);
+    expect(deletedNamespaces(rows, new Set())).toEqual([{ name: "again", deleted: t(20), whole: t(19) - 1 }]);
+  });
+});
+

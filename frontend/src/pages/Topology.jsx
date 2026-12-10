@@ -15,7 +15,20 @@ import { ChangesIcon, CloseIcon, FlagIcon, NamespaceIcon, SearchIcon, TopologyIc
 import { countOf, kindIcon, kindName } from "../graph/kinds.js";
 import { typedNamespace } from "../namespaces.js";
 import { detailPath } from "../sections.js";
-import { atParam, bookmarksFor, momentText, pairText, rangeFor, scrubRange, timelinePathFor, withAt, withCompare } from "./scrubberRequest.js";
+import {
+  atParam,
+  bookmarksFor,
+  deletedNamespaces,
+  deletedNamespacesPath,
+  momentText,
+  pairText,
+  rangeFor,
+  scrubRange,
+  timelinePathFor,
+  topologyLink,
+  withAt,
+  withCompare,
+} from "./scrubberRequest.js";
 import TimeTools from "./TimeTools.jsx";
 import { GRAPH_KINDS, topologyRequest } from "./topologyRequest.js";
 import "./Topology.css";
@@ -183,7 +196,15 @@ export default function Topology({ page }) {
   // cluster doesn't have. In the past it may have existed then, whatever
   // the cluster holds now, so that's not asked.
   const emptyNamespace = request.mode === "namespace" && !past && data && !data.nodes?.length;
-  const namespaces = useApi(base && emptyNamespace ? `${base}/namespaces` : null, { live: "namespaces" });
+  const namespaces = useApi(base && (emptyNamespace || request.mode === "pick") ? `${base}/namespaces` : null, { live: "namespaces" });
+  // Namespaces history saw deleted, which the cluster can't list any more:
+  // offered with the list to pick from, and when a link names one.
+  const deletedRows = useApi(base && (emptyNamespace || request.mode === "pick") ? deletedNamespacesPath(cluster.id) : null, {
+    live: "changes",
+  });
+  const deleted = namespaces.data
+    ? deletedNamespaces(deletedRows.data?.rows, new Set(namespaces.data.map((n) => n.name)))
+    : [];
 
   // A namespace card, the clear button or an empty state's link goes away
   // with the view it led from, taking the keyboard's place with it. Keep
@@ -266,7 +287,7 @@ export default function Topology({ page }) {
       )}
 
       {!reachable ? null : request.mode === "pick" ? (
-        <NamespacePicker names={names} />
+        <NamespacePicker names={names} deleted={deleted} clusterId={cluster.id} />
       ) : (
         <MapOf
           request={request}
@@ -274,6 +295,7 @@ export default function Topology({ page }) {
           error={error}
           cluster={cluster}
           namespaces={namespaces}
+          deleted={deleted}
           onAt={setAt}
           onCompare={setCompare}
           onCompareWithNow={compareWithNow}
@@ -285,7 +307,7 @@ export default function Topology({ page }) {
 }
 
 // MapOf shows a graph answer, or why there isn't one.
-function MapOf({ request, data, error, cluster, namespaces, onAt, onCompare, onCompareWithNow, storeOff }) {
+function MapOf({ request, data, error, cluster, namespaces, deleted, onAt, onCompare, onCompareWithNow, storeOff }) {
   // A comparison answers both moments' info, and the two graphs together.
   const comparing = request.compare !== null;
   const answer = useMemo(() => {
@@ -338,7 +360,7 @@ function MapOf({ request, data, error, cluster, namespaces, onAt, onCompare, onC
       );
     }
     if (request.mode === "namespace" && !namespaces.data && !namespaces.error) return <Skeleton height={480} />;
-    return <Nothing request={request} namespaces={namespaces.data} cluster={cluster} />;
+    return <Nothing request={request} namespaces={namespaces.data} deleted={deleted} cluster={cluster} />;
   }
 
   const label =
@@ -540,12 +562,12 @@ function PastError({ error, storeOff, onAt }) {
 }
 
 // Nothing says why there's no map: a search that matched nothing, a
-// namespace this cluster doesn't have, or one with nothing the topology
-// holds. (A map around an object always has the object.) In the past
-// (past), it says so of that moment: the namespace may not have existed
-// yet, or no longer.
-function Nothing({ request, namespaces, cluster, past = false }) {
-  const { pathname } = useLocation();
+// namespace this cluster doesn't have (deleted, if history saw it go), or
+// one with nothing the topology holds. (A map around an object always has
+// the object.) In the past (past), it says so of that moment: the
+// namespace may not have existed yet, or no longer.
+function Nothing({ request, namespaces, deleted = [], cluster, past = false }) {
+  const { pathname, search } = useLocation();
   if (past) {
     const when = request.compare ? "at either moment" : `at ${momentText(request.at)}`;
     if (request.mode === "search") {
@@ -567,6 +589,25 @@ function Nothing({ request, namespaces, cluster, past = false }) {
       <EmptyState icon={SearchIcon} title={`Nothing matches “${request.q}”`}>
         Search finds what uses an object, like <Example>pods using db-creds</Example>, or what runs on a node, like{" "}
         <Example>what runs on node-3</Example>.
+      </EmptyState>
+    );
+  }
+  const gone = deleted.find((d) => d.name === request.namespace);
+  if (namespaces && gone) {
+    return (
+      <EmptyState
+        icon={NamespaceIcon}
+        title={`${request.namespace} was deleted`}
+        action={
+          <span className="topology-actions">
+            <Button variant="primary" to={topologyLink(cluster.id, { namespace: gone.name, at: gone.whole }, search)}>
+              Show it before it was deleted
+            </Button>
+            <Button to={pathname}>See its namespaces</Button>
+          </span>
+        }
+      >
+        History saw it go at {momentText(gone.deleted)}, and keeps it as it was before.
       </EmptyState>
     );
   }
@@ -650,8 +691,9 @@ function OpenNamespace() {
 // NamespacePicker lists the cluster's namespaces with how many objects
 // each holds, for "All namespaces", where a map of everything would be too
 // much to read.
-function NamespacePicker({ names }) {
+function NamespacePicker({ names, deleted = [], clusterId }) {
   const [params] = useSearchParams();
+  const { search } = useLocation();
   if (names.error && !names.data) {
     return (
       <Callout tone="error" title="Couldn't list the namespaces" detail={names.error.detail}>
@@ -708,6 +750,29 @@ function NamespacePicker({ names }) {
           </li>
         ))}
       </ul>
+      {deleted.length > 0 && (
+        <section className="topology-pick-deleted" aria-labelledby="topology-deleted-title">
+          <h2 id="topology-deleted-title" className="topology-pick-title">
+            Deleted
+          </h2>
+          <p className="topology-pick-intro">
+            Namespaces history saw deleted. Each opens as it was just before its deletion started.
+          </p>
+          <ul className="topology-pick-list">
+            {deleted.map((d) => (
+              <li key={d.name}>
+                <Link to={topologyLink(clusterId, { namespace: d.name, at: d.whole }, search)} className="topology-pick-card">
+                  <ChangesIcon size={16} className="topology-pick-icon" />
+                  <span className="topology-pick-text">
+                    <span className="topology-pick-name">{d.name}</span>
+                    <span className="topology-pick-count">deleted {momentText(d.deleted)}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
