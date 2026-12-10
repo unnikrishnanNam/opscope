@@ -81,15 +81,17 @@ export default function Topology({ page }) {
         from: Math.max(Date.parse(history.from), history.completeSince ? Date.parse(history.completeSince) : 0),
         to: null,
       };
-  // Scrubbing replaces the history entry rather than adding one a moment.
-  const setAt = (ms) => setParams(withAt(params, ms), { replace: true });
-  const setCompare = (ms) => setParams(withCompare(params, ms), { replace: true });
+  // Scrubbing (dragging, stepping with the keys) replaces the history
+  // entry rather than adding one a moment. A jump (Back to now, a bookmark,
+  // comparing or not, another range) adds one, so Back undoes it.
+  const setAt = (ms, how = "jump") => setParams(withAt(params, ms), { replace: how === "scrub" });
+  const setCompare = (ms, how = "jump") => setParams(withCompare(params, ms), { replace: how === "scrub" });
   // From the moment shown to now: the moment becomes the earlier one.
-  const compareWithNow = () => setParams(withCompare(withAt(params, null), at), { replace: true });
+  const compareWithNow = () => setParams(withCompare(withAt(params, null), at));
   const setRange = (value) => {
     const next = new URLSearchParams(params);
     next.set("range", value);
-    setParams(next, { replace: true });
+    setParams(next);
   };
 
   useCommands(
